@@ -209,8 +209,9 @@ int Main(){
         }
     }
 
-    Reset();auto row=Row();Registered(row);Routes(row);DisabledBadges();REQUIRE(ClassifyRow(row)==0&&row.status==UsbImportStatus::AlreadyRegistered&&row.registration==UsbImportRegistration::Usb);
-    for(unsigned missing=0;missing<3;++missing){Reset();row=Row();Registered(row);Routes(row);DisabledBadges();if(missing==0)world.routes.titles.clear();if(missing==1)world.routes.mappings.clear();if(missing==2)world.routes.content.erase(row.record.content.back().info.content_id);const auto before=world.routes;REQUIRE(ClassifyRow(row)==0&&row.status==UsbImportStatus::Ready);REQUIRE(world.routes==before);REQUIRE(!row.needs_home_import);}
+    Reset();auto row=Row();Registered(row);Routes(row);DisabledBadges();REQUIRE(ClassifyRow(row)==0&&row.status==UsbImportStatus::AlreadyRegistered&&row.registration==UsbImportRegistration::Usb&&!row.needs_home_import);
+    // Existing HOME records still need import when PC sync must restore USB routes.
+    for(unsigned missing=0;missing<3;++missing){Reset();row=Row();Registered(row);Routes(row);DisabledBadges();if(missing==0)world.routes.titles.clear();if(missing==1)world.routes.mappings.clear();if(missing==2)world.routes.content.erase(row.record.content.back().info.content_id);const auto before=world.routes;REQUIRE(ClassifyRow(row)==0&&row.status==UsbImportStatus::Ready);REQUIRE(world.routes==before);REQUIRE(row.needs_home_import);}
     Reset();row=Row();Registered(row);Routes(row);world.routes.mappings.at(AppId)[0]=IdOf(99);REQUIRE(ClassifyRow(row)==0&&row.status==UsbImportStatus::Incomplete);
     Reset();row=Row();Registered(row);Routes(row);DisabledBadges();world.home.clear();REQUIRE(ClassifyRow(row)==0&&row.status==UsbImportStatus::Ready&&row.needs_home_import);
     for(Result archive:{Result{0},MissingUsbTicket,InvalidUsbTicket,Fault}){Reset();row=Row();Registered(row);Routes(row);DisabledBadges();world.usb_headers[row.record.content.back().info.content_id].rights_id=IdOf(77);world.archives[IdOf(77)]=archive;const auto rc=ClassifyRow(row);REQUIRE(row.missing_tickets);REQUIRE(archive==Fault?rc==Fault:rc==0);if(!archive)REQUIRE(row.status==UsbImportStatus::Ready&&row.archived_tickets.size()==1&&row.needs_home_import);else if(archive!=Fault)REQUIRE(row.status==UsbImportStatus::TicketMissing&&!row.needs_home_import);}

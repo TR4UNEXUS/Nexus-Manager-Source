@@ -46,6 +46,7 @@ inline bool RawSizeMismatch(std::string_view name,std::int64_t actual,std::uint6
 struct Diagnostic {
     std::string text;
     std::string completion;
+    const char* registration_stage{"import-failed-open-record"};
     void Clear(){text.clear();completion.clear();}
     void Set(Failure failure,std::string_view file={},std::uint64_t title=0,
              std::uint64_t expected=0,std::int64_t actual=0) {

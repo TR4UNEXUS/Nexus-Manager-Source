@@ -127,6 +127,7 @@ void CollectIdleObservations(){
         const auto text=ReadText(s,(folder+"/"+name).c_str(),512*1024);const auto info=Crash(name,text);
         if(!info.valid||now<0||info.timestamp>u64(now)+300||u64(now)>info.timestamp+7*24*60*60)continue;
         Log("report-auto-game-crash",info.result,info.program);Log("report-crash-exception-type",0,info.type);Log("report-crash-timestamp",0,info.timestamp);
+        if(info.hats_sequence)Log("report-crash-hats-sequence",0,info.hats_sequence);
         Log("report-crash-age-seconds",0,u64(now)>=info.timestamp?u64(now)-info.timestamp:0);
         std::string preview;const auto captured=Capture("manual",info.result,"",preview,true);
         if(R_SUCCEEDED(captured)){const auto id=Digest(name);s.Write(remembered,{id.begin(),id.end()});}break;

@@ -41,7 +41,7 @@ std::string CleanupFailure(Result rc){
 Id Identity(const NcmContentId& id){Id out;memcpy(out.data(),&id,16);return out;}
 NcmContentId Content(const Id& id){NcmContentId out;memcpy(&out,id.data(),16);return out;}
 struct File {NcmContentId id{};u64 size{};std::string path;};
-struct Record {NcmContentMetaKey key{};u64 application{};Digest digest{};std::set<Id> ids;};
+struct Record {NcmContentMetaKey key{};u64 application{};Digest digest{};std::set<Id> ids;Id meta{};};
 struct Inventory {
     Target target{};u64 generation{};
     std::vector<Record> records;
@@ -114,7 +114,7 @@ Result Database(Session& s,Inventory& out){
             R_TRY(ncmContentMetaDatabaseListContentInfo(&s.db,&read,infos.data(),infos.size(),&key,0));R_UNLESS(read==header.content_count,Invalid);
             R_UNLESS(!memcmp(infos.data(),raw.data()+start,infos.size()*sizeof(NcmContentInfo)),Invalid);
         }
-        for(const auto& info:infos){const auto id=Identity(info.content_id);R_UNLESS(id!=Id{}&&record.ids.insert(id).second,Invalid);}
+        for(const auto& info:infos){const auto id=Identity(info.content_id);R_UNLESS(id!=Id{}&&record.ids.insert(id).second,Invalid);if(info.content_type==NcmContentType_Meta)record.meta=id;}
         references+=record.ids.size();R_UNLESS(references<=MaxReferences,Invalid);
         out.references.push_back({record.application,record.ids});out.records.push_back(std::move(record));
     }
@@ -595,9 +595,23 @@ Result ApplyGameRemoval(ui::ProgressBox* p,const GameRemovalPlan& plan,GameRemov
 
 namespace {
 constexpr char PcFolder[]="/nexus/pc-import/v1/removals";
+bool UsbPathMissing(Result rc){return rc==MissingUsb||rc==MAKERESULT(2,1);}
+Result MatchesRetired(nexus::Client& usb,const PcRemoval& item,const Record& rec,const nexus::pc::Receipt& old,
+                      const nexus::pc::Receipt& fresh,bool& matches){
+    matches=nexus::pc::Matches(old,rec.key.id,rec.key.version,rec.key.type,rec.ids);
+    if(matches||!item.filename.ends_with(".sync")||rec.meta==Id{}||rec.key.type!=0x81||rec.key.id!=(item.game|0x800ull))return 0;
+    // The PC may replace multiple updates before the drive returns to this console.
+    if(!std::any_of(fresh.members.begin(),fresh.members.end(),[&](const auto& m){
+        return m.title==rec.key.id&&m.type==rec.key.type&&m.version>rec.key.version;
+    }))return 0;
+    nexus::Info info{};
+    const auto rc=usb.Stat(item.generation,CanonicalUsbContentPath(Content(rec.meta)),info);
+    if(UsbPathMissing(rc)){matches=true;return 0;}
+    return rc;
+}
 Result ReadPcReceipt(nexus::Client& usb,const PcRemoval& item,nexus::pc::Receipt& receipt,Digest& hash,nexus::pc::Receipt* replacement=nullptr){
     const auto& name=item.filename;
-    const bool swap=name.size()==37&&name.ends_with(".swap");
+    const bool swap=name.size()==37&&(name.ends_with(".swap") || name.ends_with(".sync"));
     R_UNLESS(((swap&&replacement)||(name.size()==36&&name.ends_with(".del")))&&std::all_of(name.begin(),name.begin()+32,[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');}),Invalid);
     const auto path=std::string(PcFolder)+"/"+name;
     nexus::Info info{};R_TRY(usb.Stat(item.generation,path,info));R_UNLESS(!info.directory&&info.size>=48&&info.size<=(swap?8*1024*1024+40:4*1024*1024),Invalid);
@@ -614,7 +628,7 @@ Result ReadPcReceipt(nexus::Client& usb,const PcRemoval& item,nexus::pc::Receipt
         for(size_t n=0;n<16;n++)R_UNLESS(name[n*2]==hex[hash[n]>>4]&&name[n*2+1]==hex[hash[n]&15],Invalid);
         R_UNLESS(nexus::pc::ParseReplacement(payload,receipt,*replacement,[](auto bytes){
             Digest sum{};sha256CalculateHash(sum.data(),bytes.data(),bytes.size());return sum;
-        }),Invalid);
+        },name.ends_with(".sync")),Invalid);
     }else R_UNLESS(nexus::pc::Parse(payload,receipt),Invalid);
     return usb.Check(item.generation);
 }
@@ -625,26 +639,26 @@ Result ListPcRemovals(ui::ProgressBox* p,std::vector<PcRemoval>& items,const std
     for(const auto path:{"/nexus/pc-import/v1/replace-stage","/nexus/pc-import/v1/replace-ready"}){
         nexus::Info info{};auto stat=usb.Stat(status.generation,path,info);
         if(R_SUCCEEDED(stat))return nexus::Unavailable;
-        if(stat!=MissingUsb)return stat;
+        if(stat!=MissingUsb && stat!=MAKERESULT(2,1))return stat;
     }
     std::vector<nexus::Entry> entries;const auto rc=usb.List(status.generation,PcFolder,entries);
-    if(rc==MissingUsb)return 0;R_TRY(rc);R_UNLESS(entries.size()<=8192,Invalid);
+    if(rc==MissingUsb || rc==MAKERESULT(2,1))return 0;R_TRY(rc);R_UNLESS(entries.size()<=8192,Invalid);
     for(const auto& e:entries){
         if(p)R_TRY(p->ShouldExitResult());R_UNLESS(!cancel||!cancel->load(),nexus::Unavailable);std::string name(e.name,strnlen(e.name,sizeof(e.name)));
-        const bool swap=name.ends_with(".swap");
+        const bool swap=name.ends_with(".swap") || name.ends_with(".sync");
         if(e.directory||(!swap&&!name.ends_with(".del")))continue;
         PcRemoval item{name,status.generation};nexus::pc::Receipt data,fresh;
         R_TRY(ReadPcReceipt(usb,item,data,item.digest,&fresh));item.game=data.game;
         std::set<Id> present;bool applicable=true;
         for(const auto& m:fresh.members){
             nexus::Info info{};auto stat=usb.Stat(item.generation,CanonicalUsbContentPath(Content(m.meta)),info);
-            if(stat==MissingUsb){applicable=false;break;}R_TRY(stat);R_UNLESS(!info.directory,Invalid);present.insert(m.meta);
+            if(UsbPathMissing(stat)){applicable=false;break;}R_TRY(stat);R_UNLESS(!info.directory,Invalid);present.insert(m.meta);
         }
         if(!applicable)continue;
         for(const auto& m:data.members){
             if(present.contains(m.meta))continue;
             nexus::Info info{};const auto stat=usb.Stat(item.generation,CanonicalUsbContentPath(Content(m.meta)),info);
-            if(R_SUCCEEDED(stat)){applicable=false;break;}if(stat!=MissingUsb)return stat;
+            if(R_SUCCEEDED(stat)){applicable=false;break;}if(!UsbPathMissing(stat))return stat;
         }
         if(applicable)items.push_back(std::move(item));
     }
@@ -661,7 +675,7 @@ Result ListPcRemovals(ui::ProgressBox* p,std::vector<PcRemoval>& items,const std
                     ++registered_fresh;
                     continue;
                 }
-                if(!nexus::pc::Matches(data,record.key.id,record.key.version,record.key.type,record.ids)){mismatch=true;break;}
+                bool matches{};R_TRY(MatchesRetired(usb,item,record,data,fresh,matches));if(!matches){mismatch=true;break;}
                 bool keep{};R_TRY(KeepSharedRecord(p,Target::Usb,record,keep));
                 if(keep&&!fresh.members.empty()){mismatch=true;break;}
                 relevant|=!keep||std::any_of(data.members.begin(),data.members.end(),[&](const auto& m){return routes.contains(m.meta);});
@@ -669,6 +683,13 @@ Result ListPcRemovals(ui::ProgressBox* p,std::vector<PcRemoval>& items,const std
             // A previous run may have retired the old registrations before the
             // rebuilt family reached HOME. The receipt remains valid across reboots.
             relevant |= registered_fresh < fresh.members.size();
+            if(!relevant&&!mismatch&&item.filename.ends_with(".sync")){
+                std::vector<ncm::ContentStorageRecord> home;R_TRY(ns::GetApplicationRecords(item.game,home));
+                relevant=std::any_of(fresh.members.begin(),fresh.members.end(),[&](const auto& m){
+                    return std::none_of(home.begin(),home.end(),[&](const auto& r){return r.storage_id==nexus::LogicalStorage(Target::Usb)&&
+                        r.key.id==m.title&&r.key.type==m.type&&r.key.version==m.version;});
+                });
+            }
             if(relevant&&!mismatch){
                 applicable.push_back(item);
                 if(verified_absences&&fresh.members.empty()){
@@ -740,21 +761,21 @@ Result FinishPcReplacement(ui::ProgressBox* p,nexus::Client& usb,const PcRemoval
         R_UNLESS(metas.size()==fresh.members.size(),Invalid);
         for(const auto& member:old.members)if(!metas.contains(member.meta)){
             nexus::Info info{};auto stat=usb.Stat(item.generation,CanonicalUsbContentPath(Content(member.meta)),info);
-            if(R_SUCCEEDED(stat))return 0;if(stat!=MissingUsb)return stat;
+            if(R_SUCCEEDED(stat))return 0;if(!UsbPathMissing(stat))return stat;
         }
         Inventory db;R_TRY(Database(session,db));std::set<Id> obsolete;
         std::vector<NcmContentMetaKey> keys;
         for(const auto& rec:db.records){
             if(rec.application!=item.game){new_ids.insert(rec.ids.begin(),rec.ids.end());continue;}
             if(nexus::pc::Matches(fresh,rec.key.id,rec.key.version,rec.key.type,rec.ids))continue;
-            if(!nexus::pc::Matches(old,rec.key.id,rec.key.version,rec.key.type,rec.ids))return 0;
+            bool matches{};R_TRY(MatchesRetired(usb,item,rec,old,fresh,matches));if(!matches)return 0;
             bool native{};R_TRY(KeepSharedRecord(p,Target::Usb,rec,native));if(native)return 0;
             keys.push_back(rec.key);obsolete.insert(rec.ids.begin(),rec.ids.end());
         }
         std::vector<NcmContentId> absent;
         for(const auto& id:obsolete)if(!new_ids.contains(id)){
             nexus::Info info{};const auto cid=Content(id);auto stat=usb.Stat(item.generation,CanonicalUsbContentPath(cid),info);
-            if(stat==MissingUsb)absent.push_back(cid);else R_TRY(stat);
+            if(UsbPathMissing(stat))absent.push_back(cid);else R_TRY(stat);
         }
         std::vector<ncm::ContentStorageRecord> home;R_TRY(ns::GetApplicationRecords(item.game,home));
         const auto removed=std::erase_if(home,[&](const auto& r){return r.storage_id==nexus::LogicalStorage(Target::Usb)&&

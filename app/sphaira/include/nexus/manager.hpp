@@ -8,6 +8,7 @@
 #include "yati/source/base.hpp"
 #include "ui/progress_box.hpp"
 #include <array>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,10 @@ Result OpenStorage(Target target, NcmContentStorage& cs, u64* generation = nullp
 Result ReadContent(Target target, NcmContentStorage& cs, const NcmContentId& id,
     u64 generation, u64 offset, void* buffer, size_t size);
 Result ListFiles(bool usb, const std::string& path, std::vector<Item>& items, u64& generation);
+bool IsUsbPackageGameFolder(std::string_view folder);
+Result LinkUsbPackageFolder(ui::ProgressBox* progress,u64 generation,const std::string& folder,std::string& detail,u64 expected_application=0,bool quick_link=false);
+Result LinkUsbPackages(ui::ProgressBox* progress,u64 generation,const std::vector<std::string>& paths,std::string& detail,u64 expected_application=0,bool quick_link=false);
+Result LinkUsbPackage(ui::ProgressBox* progress,u64 generation,const std::string& path,std::string& detail);
 Result Install(ui::ProgressBox* progress, bool usb_source, u64 source_generation, const std::string& path, Target target,u64 destination_generation=0,nexus::install::Diagnostic* diagnostic=nullptr,yati::InstallOutcome* outcome=nullptr,bool reuse_existing_usb_only=false);
 Result InstallBatch(ui::ProgressBox* progress,bool usb_source,u64 source_generation,nexus::batch::Report& report,bool reuse_existing_usb_only=false);
 Result ScanGames(ui::ProgressBox* progress, std::vector<Game>& games);
@@ -66,5 +71,6 @@ class MetadataStage {
 public:
     ~MetadataStage();
     Result Open(const std::string& usb_common_path, fs::FsPath& native_path);
+    Result OpenRange(u64 size, const std::function<Result(u64,void*,size_t)>& read, fs::FsPath& native_path);
 };
 }

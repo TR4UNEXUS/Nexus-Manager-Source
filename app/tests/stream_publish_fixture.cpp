@@ -1,4 +1,5 @@
 // Execute the production forward-install orchestration with storage/crypto spies.
+#include "nexus/localize.hpp"
 #include "nexus/task_progress.hpp"
 #include <algorithm>
 #include <array>

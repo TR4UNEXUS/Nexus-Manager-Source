@@ -21,7 +21,6 @@ constexpr const char* operator""_nx(const char* text,size_t){return text;}
 namespace nexus::reports {
 void Stop(){} bool OfferChoice(){return false;} Result SetPreference(bool){return 0;} void Poll(bool){}
 }
-namespace nexus::hats {struct Release{};bool TakeStartup(Release&){return false;}void Prompt(const Release&){}}
 #define R_FAILED(rc) ((rc)!=0)
 static bool standalone{};
 bool envIsNso(){return standalone;}

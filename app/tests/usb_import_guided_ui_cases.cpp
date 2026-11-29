@@ -42,7 +42,7 @@ void CancelOnce(std::optional<s64> choice){
     App::Press(choice);repeated(1);assert(!owner->ShouldPop()&&owner->HasFocus()&&!App::progress&&App::progress_pushes==workers&&!mutations);
 }
 namespace librarycheck {
-enum class Button{A,B,X,Y,L,R,R2,SELECT,START};
+enum class Button{A,B,X,Y,L,L2,R,R2,SELECT,START};
 struct Action{std::string label;std::function<void()> callback;Action()=default;Action(std::function<void()> cb):callback(std::move(cb)){}Action(std::string text,std::function<void()> cb):label(std::move(text)),callback(std::move(cb)){};};
 static unsigned entries{},managed{},moved{},refreshed{},helped{},exited{};
 namespace nexusapp{unsigned pc_entries{};void DisplayPcUsbImport(){++pc_entries;}}
@@ -69,21 +69,27 @@ void TouchEntry(Touch* touch){// LIBRARY_IMPORT_TOUCH
 struct DrawRecord{Rect rect;std::string text;};static std::vector<DrawRecord> draws;
 constexpr int NVG_ALIGN_LEFT=1,NVG_ALIGN_TOP=2;
 void Text(int,float,float,float,int,int,const char*){}
-namespace gfx{const char* getButton(Button button){return button==Button::L?"[Switch L]":"[Switch R]";}}
+namespace gfx{const char* getButton(Button button){return button==Button::L?"[Switch L]":button==Button::L2?"[Switch ZL]":"[Switch R]";}}
 namespace nexusdialog{void Button(int,Rect rect,const char* text,bool){draws.push_back({rect,text});}}
 void DrawHeader(){const int vg{},fg{};// LIBRARY_IMPORT_DRAW
 }
 void Verify(){
     for(bool empty:{false,true}){Menu menu;if(!empty)menu.games.push_back({1});menu.Setup();
         assert(menu.actions.size()==7&&menu.actions.at(Button::X).label=="Select");
-        menu.actions.at(Button::L).callback();menu.actions.at(Button::R).callback();
+        assert(!menu.actions.contains(Button::L2));menu.actions.at(Button::L).callback();menu.actions.at(Button::R).callback();
         menu.actions.at(Button::A).callback();menu.actions.at(Button::Y).callback();menu.actions.at(Button::SELECT).callback();menu.actions.at(Button::START).callback();}
     assert(entries==2&&managed==2&&!moved&&refreshed==2&&helped==2&&exited==2);
-    draws.clear();DrawHeader();assert(draws.size()==2&&nexusapp::pc_entries==2&&draws[0].text=="[Switch L]  Import from PC");const auto r=draws[1].rect;
-    assert(r.x==850&&r.y==110&&r.w==376&&r.h==46&&r.x+r.w<=1226&&r.y+r.h<174);
+    draws.clear();DrawHeader();assert(draws.size()==2&&nexusapp::pc_entries==2);
+    assert(draws[0].text=="[Switch L]  Import from PC");
     assert(draws[1].text=="[Switch R]  Repair USB games");
-    Touch inside{r.x+r.w/2,r.y+r.h/2};TouchEntry(&inside);assert(entries==3);
-    for(const Touch outside:std::vector<Touch>{{r.x-1,r.y},{r.x,r.y-1},{r.x+r.w,r.y},{r.x,r.y+r.h}}){auto touch=outside;TouchEntry(&touch);}assert(entries==3);
+    for(size_t i=0;i<draws.size();++i){
+        const auto r=draws[i].rect;
+        assert(r.y>=106&&r.h>=44&&r.x+r.w<=1226&&r.y+r.h<174);
+        if(i)assert(draws[i-1].rect.x+draws[i-1].rect.w<r.x);
+        Touch inside{r.x+r.w/2,r.y+r.h/2};TouchEntry(&inside);
+        for(const Touch outside:std::vector<Touch>{{r.x-1,r.y},{r.x,r.y-1},{r.x+r.w,r.y},{r.x,r.y+r.h}}){auto touch=outside;TouchEntry(&touch);}
+    }
+    assert(nexusapp::pc_entries==3&&entries==3);
 }
 }
 namespace startupcheck {
@@ -170,8 +176,20 @@ int main(){
     Case();Reset();injected_plan=UsbLibraryPlan{{1,1,0,0,1},{},{}};Scan();assert(!App::Has("Repair ready games")&&Contains(App::Draw(),"0 items to verify")&&!mutations);
     Case();Reset();nexus::hats::compatible=false;DisplayPcUsbImport();assert(App::option&&!App::progress&&Contains(App::option->message,"NX1"));nexus::hats::compatible=true;
     Case();Reset();nexus::pc_firmware_rc=Fault;DisplayPcUsbImport();App::Run();assert(App::option&&!scans&&!pc_applied);nexus::pc_firmware_rc=0;
-    Case();Reset();DisplayPcUsbImport();App::Run();App::Run();assert(App::Has("Add games to HOME")&&!mutations);sphaira::ui::requested_icons.clear();App::Draw();assert(!sphaira::ui::requested_icons.empty());App::Select("Add games to HOME");assert(App::option->left=="Full check"&&App::option->selected==1);App::Press(0);App::Run();assert(imports==1&&!quick_import);
-    Case();Reset();DisplayPcUsbImport();App::Run();App::Run();App::Select("Add games to HOME");auto duplicate=App::option->callback;App::Press(1);duplicate(1);App::Run();assert(imports==1&&mutations==1&&quick_import&&App::menu);
+    Case();Reset();
+    static_assert(nexus::hats::PcLibrarySequence(1)&&nexus::hats::PcLibrarySequence(2));
+    static_assert(!nexus::hats::PcLibrarySequence(0)&&!nexus::hats::PcLibrarySequence(3));
+    nexus::support::card_identity=R"({"product":"Nexus HATS","schema":1,"sequence":1,"version":"NX1","edition":"standard-hoc","atmosphere":"1.12.2","release_tag":"vNX1"})";
+    scan_rc=nexus::registration::FirmwareUpdateRequired;
+    DisplayUsbImport();App::Run();
+    assert(App::option&&Contains(App::option->message,"NX1")&&Contains(App::option->message,"Hekate"));
+    assert(App::option->left=="Back"&&App::option->right.empty()&&Contains(App::option->message,"Nexus HATS Installer app")&&!mutations);
+    App::Press(0);assert(!mutations);
+    nexus::support::card_identity="invalid";
+    DisplayUsbImport();App::Run();assert(App::option&&!Contains(App::option->message,"on this SD card"));
+    App::Press(0);assert(!mutations);
+    Case();Reset();DisplayPcUsbImport();App::Run();App::Run();assert(App::Has("Add games to HOME")&&!mutations);sphaira::ui::requested_icons.clear();App::Draw();assert(!sphaira::ui::requested_icons.empty());App::Select("Add games to HOME");assert(!App::option&&App::progress&&!mutations);App::Run();assert(imports==1&&quick_import);
+    Case();Reset();DisplayPcUsbImport();App::Run();App::Run();App::Select("Add games to HOME");App::Select("Add games to HOME");App::Run();assert(imports==1&&mutations==1&&quick_import&&App::menu);
     Case();Reset();pc_removals={{0x0100000000001000ULL}};DisplayPcUsbImport();App::Run();assert(App::option->right=="Update HOME");App::Press(0);assert(!pc_applied);
     Case();Reset();DisplayPcUsbImport();App::Run();App::Press(1);App::Run();assert(pc_applied==1&&App::option);pc_removals.clear();
     Case();Reset();pc_removals={{11,"one.swap"},{22,"two.swap"},{11,"delete.del"}};

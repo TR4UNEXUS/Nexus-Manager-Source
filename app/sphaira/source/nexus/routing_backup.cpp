@@ -23,16 +23,44 @@ Result QueryConsoleRoutingBackupDiagnostic(nexus::routing_backup::Diagnostic&d){
     nexus::registration::Capabilities caps{};
     R_TRY(serviceDispatch(ncmGetServiceSession(),65033,.buffer_attrs={SfBufferAttr_HipcMapAlias|SfBufferAttr_Out},.buffers={{&caps,sizeof(caps)}}));
     R_UNLESS(nexus::registration::Compatible(caps)&&(caps.features&8),nexus::Unavailable);
-    R_TRY(serviceDispatch(ncmGetServiceSession(),65037,.buffer_attrs={SfBufferAttr_HipcMapAlias|SfBufferAttr_Out},.buffers={{&d,sizeof(d)}}));
+    R_TRY(serviceDispatch(ncmGetServiceSession(),65037,.buffer_attrs={SfBufferAttr_HipcMapAlias|SfBufferAttr_Out},.buffers={{&d,nexus::routing_backup::DiagnosticSize(caps.features)}}));
     R_UNLESS(nexus::routing_backup::Valid(d),nexus::Invalid);
     nexus::Log("backup-failure-stage",d.result,d.stage);
     nexus::Log("backup-map-index",0,d.index);nexus::Log("backup-expected-bytes",0,d.expected);
     nexus::Log("backup-actual-bytes",0,d.actual);nexus::Log("backup-attempts",0,d.attempts);
+    if(nexus::routing_backup::HasMapDetail(d)){
+        nexus::Log("backup-map-reason",0,d.reason);
+        if(d.row!=UINT32_MAX)nexus::Log("backup-map-row",0,d.row);
+        if(d.program_id)nexus::Log("backup-map-title-id",0,d.program_id);
+        if(d.reason==4){
+            nexus::Log("backup-map-expected-rows",0,d.expected_count);
+            nexus::Log("backup-map-actual-rows",0,d.actual_count);
+        }
+    }
     return 0;
 }
 std::string ConsoleRoutingBackupReason(Result expected_result){
     nexus::routing_backup::Diagnostic d{};
     if(R_FAILED(QueryConsoleRoutingBackupDiagnostic(d))||!d.result||(expected_result&&expected_result!=d.result))return {};
+    if(nexus::routing_backup::HasMapDetail(d)){
+        std::string text;
+        switch(d.reason){
+        case 1:text="The game list could not be read."_nx;break;
+        case 2:text="The game-to-content map could not be read."_nx;break;
+        case 3:text="The USB file location map could not be read."_nx;break;
+        case 4:text="The game list and game-to-content map have different numbers of entries."_nx;
+               text+=" ("+std::to_string(d.expected_count)+" / "+std::to_string(d.actual_count)+")";break;
+        case 5:text="This game is missing its entry in the game-to-content map."_nx;break;
+        case 6:case 9:text="The USB map is missing the link to this game's metadata."_nx;break;
+        case 7:case 10:text="The USB map is missing the link to this game's control data."_nx;break;
+        case 8:case 11:text="The USB map is missing the link to this game's program data."_nx;break;
+        }
+        if(d.program_id){
+            char id[24];snprintf(id,sizeof(id),"%016llX",static_cast<unsigned long long>(d.program_id));
+            text+="\n"+std::string("Title ID"_nx)+" "+id;
+        }
+        return text+"\n"+std::string("Open Installed games > Repair USB games to review the links, then save the map again."_nx);
+    }
     switch(d.stage){
     case 1:case 13:
         return d.result==0x003fe805 ? "A USB repair or import is unfinished. Finish recovery before saving the library backup."_nx :

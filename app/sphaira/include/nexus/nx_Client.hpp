@@ -4,6 +4,7 @@
 #include <nexus/nx_Policy.hpp>
 #include <nexus/vsd_protocol.h>
 #include <nexus/registration_protocol.hpp>
+#include <nexus/package_reference.hpp>
 #include <vector>
 
 namespace nexus {
@@ -49,8 +50,12 @@ public:
     Result GetSpace(u64 generation, Space &space);
     Result CreateFile(u64 generation,const std::string& path,u64 size);
     Result CreateDirectory(u64 generation,const std::string& path);
+    Result CreatePackageReference(u64 generation,const std::string& path,const NcmContentId& id,
+        const std::string& package,u64 package_size,u64 offset,u64 size,package_reference::Encoding encoding);
+    Result PreviewPackage(u64 generation,const package_reference::Descriptor&,u64 offset,void* data,size_t size);
     // Only an owned NSP dump's temporary folder/data file, never game content.
     Result DeleteDumpTemporary(u64 generation,const std::string& path);
+    Result DeletePreparedTemporary(u64 generation,const std::string& path);
     // Publishes a staged file without replacing an existing destination.
     Result RenameNew(u64 generation,const std::string& from,const std::string& to);
     Result Flush(u64 generation);
@@ -94,4 +99,5 @@ public:
 Result QueryDestination(Target target, Space &space);
 // Raw SD root, not the USB-routed NCM content store. Never falls back to USB.
 Result QueryPhysicalSd(Space &space);
+bool UsbReportsFat32(u64 generation);
 }

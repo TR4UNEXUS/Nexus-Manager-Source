@@ -28,8 +28,8 @@ inline bool Parse(std::span<const std::uint8_t> bytes,Receipt& out){
 }
 // NXS1 contains the exact old and new NPD1 receipts for a single application.
 template<class Hash>
-inline bool ParseReplacement(std::span<const std::uint8_t> payload,Receipt& before,Receipt& after,Hash hash){
-    if(payload.size()<104||std::memcmp(payload.data(),"NXS1",4))return false;
+inline bool ParseReplacement(std::span<const std::uint8_t> payload,Receipt& before,Receipt& after,Hash hash,bool library_sync=false){
+    if(payload.size()<104||std::memcmp(payload.data(),library_sync?"NXL1":"NXS1",4))return false;
     const auto original=nexus::usb_import::Read<std::uint32_t>(payload,4);
     if(original<48||original>4*1024*1024||original>payload.size()-8)return false;
     auto read=[&](auto framed,Receipt& r){
@@ -39,6 +39,19 @@ inline bool ParseReplacement(std::span<const std::uint8_t> payload,Receipt& befo
     };
     Receipt old,fresh;
     if(!read(payload.subspan(8,original),old)||!read(payload.subspan(8+original),fresh)||old.game!=fresh.game)return false;
+    if(library_sync) {
+        // A library import may retire only patches superseded by a higher
+        // version of the same title. Retained records must match exactly.
+        for(const auto& m:old.members) {
+            auto exact=std::find_if(fresh.members.begin(),fresh.members.end(),[&](const auto& r){
+                return r.title==m.title && r.type==m.type && r.version==m.version && r.meta==m.meta && r.ids==m.ids;
+            });
+            if(exact!=fresh.members.end())continue;
+            if(m.type!=0x81 || m.title!=(old.game|0x800ull) ||
+               !std::any_of(fresh.members.begin(),fresh.members.end(),[&](const auto& r){return r.type==m.type && r.title==m.title && r.version>m.version;}))return false;
+        }
+        before=std::move(old);after=std::move(fresh);return true;
+    }
     std::map<std::uint64_t,std::uint32_t> expected,actual;
     bool base=false;std::optional<std::uint32_t> update;
     for(const auto& m:old.members){

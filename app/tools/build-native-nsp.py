@@ -63,6 +63,7 @@ def main():
     run(tools['hactool'],['-t','romfs','--romfsdir='+str(stage/'romfs'),stage/'program.romfs'],stage)
     files={p.relative_to(stage/'romfs').as_posix():sha(p) for p in (stage/'romfs').rglob('*') if p.is_file()}
     assert files and any(n.startswith('shaders/') for n in files)
+    assert not any(n.startswith('nexus-hats/') for n in files), 'Unexpected embedded firmware installer'
     assert not any(Path(n).suffix.lower()=='.nro' or Path(n).name in ('nextNroPath','nextArgv') for n in files)
     run(a.packer,['--keyset',a.keys,'--titleid',TITLE,'--keepncadir'],stage)
     package=stage/'hacbrewpack_nsp'/(TITLE+'.nsp');assert package.is_file()

@@ -4,7 +4,9 @@ if(NOT DEFINED SOURCE_DIR OR NOT DEFINED DEST OR NOT DEST MATCHES "/usbloader-ro
 endif()
 file(MAKE_DIRECTORY "${DEST}/themes")
 file(COPY "${SOURCE_DIR}/assets/usb-loader-icon.jpg" DESTINATION "${DEST}")
-foreach(folder certs theme i18n fonts nexus-hats)
+# Clean the retired integrated installer from incremental Manager builds.
+file(REMOVE "${DEST}/nexus-hats/hats-installer.bin" "${DEST}/nexus-hats/hekate_ipl_mod.ini" "${DEST}/nexus-hats/nexus-exclusions.json")
+foreach(folder certs theme i18n fonts)
     file(COPY "${SOURCE_DIR}/assets/romfs/${folder}" DESTINATION "${DEST}")
 endforeach()
 file(MAKE_DIRECTORY "${DEST}/nexus")

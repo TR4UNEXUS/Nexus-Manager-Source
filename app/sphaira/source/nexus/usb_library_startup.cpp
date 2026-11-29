@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/usb_library_startup.hpp"
 #include "nexus/usb_import.hpp"
+#include "nexus/pc_direct_play.hpp"
 #include "nexus/game_cleanup.hpp"
 #include "nexus/hats.hpp"
 #include "nexus/lifecycle.hpp"
@@ -18,7 +19,8 @@ struct Detection {
     Thread thread{};
     std::atomic_bool cancel{}, done{};
     bool attempted{}, started{};
-    bool checked_removals{};
+    bool checked_removals{}, checked_direct{};
+    std::shared_ptr<std::vector<PcDirectPlay>> direct;
     std::shared_ptr<std::vector<PcRemoval>> removals;
     std::shared_ptr<UsbImportScan> ready;
 } detection;
@@ -46,7 +48,7 @@ void DetectPcInstalls(void*) {
         nexus::Client usb;
         nexus::Status status{};
         // A bus-powered drive can still be mounting when Manager opens.
-        for (int attempt=0; attempt<10; ++attempt) {
+        for (int attempt=0; attempt<50; ++attempt) {
             if (Stopped() || R_FAILED(usb.Query(status))) return {};
             if (status.Available()) break;
             svcSleepThread(200'000'000);
@@ -59,9 +61,13 @@ void DetectPcInstalls(void*) {
         if (R_FAILED(usb.Stat(status.generation,"/nexus/pc-import/v1/session.lock",session))
             || session.directory || session.size || Stopped()) return {};
         nexus::Info partial{};
-        if (usb.Stat(status.generation,"/nexus/pc-import/v1/content.partial",partial) != MAKERESULT(140,205)) return {};
+        auto absent=[&](const char* path){
+            auto rc=usb.Stat(status.generation,path,partial);
+            return rc==MAKERESULT(140,205) || rc==MAKERESULT(2,1);
+        };
+        if (!absent("/nexus/pc-import/v1/content.partial")) return {};
         for(const auto* name:{"/nexus/pc-import/v1/install-stage","/nexus/pc-import/v1/install-ready","/nexus/pc-import/v1/replace-stage","/nexus/pc-import/v1/replace-ready"})
-            if(usb.Stat(status.generation,name,partial)!=MAKERESULT(140,205))return {};
+            if(!absent(name))return {};
         bool pending{}, needs_backup{};
         if (R_FAILED(UsbImportPending(pending)) || pending || Stopped()) return {};
         if (R_FAILED(MissingRoutingWithConsoleBackup(needs_backup)) || needs_backup || Stopped()) return {};
@@ -70,6 +76,12 @@ void DetectPcInstalls(void*) {
             const auto rc=ListPcRemovals(nullptr,*removed,&detection.cancel);
             if(R_FAILED(rc)){nexus::Log("pc-startup-removals",rc);return {};}
             if(!removed->empty()){detection.removals=std::move(removed);return {};}
+        }
+        if(!detection.checked_direct) {
+            auto items=std::make_shared<std::vector<PcDirectPlay>>();
+            auto rc=ListPcDirectPlay(status.generation,*items,&detection.cancel);
+            if(R_FAILED(rc))nexus::Log("pc-startup-direct-play",rc);
+            else if(!items->empty()){detection.direct=std::move(items);return {};}
         }
         auto scan = std::make_shared<UsbImportScan>();
         if (R_FAILED(ScanUsbImports(nullptr,*scan,status.generation,&detection.cancel,false)) || !scan->complete || Stopped()) return {};
@@ -101,6 +113,8 @@ void StartPcInstallDetection() {
 }
 std::shared_ptr<UsbImportScan> TakeDetectedPcInstalls() {
     if (!detection.started || !detection.done.load(std::memory_order_acquire)) return {};
+    // The worker may finish between the three foreground dispatch calls.
+    if (detection.removals || detection.direct) return {};
     JoinDetection();
     auto scan = std::move(detection.ready);
     if (!scan || Stopped()) return {};
@@ -116,6 +130,14 @@ std::shared_ptr<std::vector<PcRemoval>> TakeDetectedPcRemovals(){
     if(Stopped()||R_FAILED(usb.Check(receipts->front().generation)))return {};
     return receipts;
 }
+std::shared_ptr<std::vector<PcDirectPlay>> TakeDetectedDirectPlay(){
+    if(!detection.started || !detection.done.load(std::memory_order_acquire) || !detection.direct)return {};
+    JoinDetection();
+    auto items=std::move(detection.direct);nexus::Client usb;
+    if(Stopped() || R_FAILED(usb.Check(items->front().generation)))return {};
+    detection.checked_direct=true;
+    return items;
+}
 void ResumePcInstallDetection(){
     if(!detection.started){detection.checked_removals=true;detection.attempted=false;}
 }
@@ -126,5 +148,6 @@ void StopUsbLibraryStartupCheck() {
     JoinDetection();
     detection.ready.reset();
     detection.removals.reset();
+    detection.direct.reset();
 }
 }

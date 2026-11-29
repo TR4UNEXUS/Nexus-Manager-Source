@@ -165,12 +165,13 @@ Result EncryptKeak(const keys::Keys& keys, Header& header, u8 key_generation) {
     R_SUCCEED();
 }
 
-Result VerifyFixedKey(const Header& header) {
+Result VerifyFixedKey(const Header& header,bool allow_converted) {
     R_UNLESS(header.sig_key_gen < std::size(nca_hdr_fixed_key_moduli_retail), Result_NcaBadSigKeyGen);
     auto mod = nca_hdr_fixed_key_moduli_retail[header.sig_key_gen];
 
     const u8 E[3] = { 1, 0, 1 };
     if (!rsa2048VerifySha256BasedPssSignature(&header.magic, 0x200, header.rsa_fixed_key, mod, E, sizeof(E))) {
+        R_UNLESS(allow_converted,Result_NcaFailedNcaHeaderHashVerify);
         auto new_header = header;
         // if failed, detect if this is a eshop/xci convert.
         new_header.distribution_type ^= 1;

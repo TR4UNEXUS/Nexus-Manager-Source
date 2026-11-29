@@ -29,9 +29,9 @@ fixture = fixture.replace('// FUNCTIONS_PRODUCTION', '\n'.join(methods))
 fixture = fixture.replace('// DISPLAY_PRODUCTION', extract('void DisplayNetworkLocations(') + '\n' + extract('void DisplayNetworkInstallLocations(') + '\n' + extract('void AddNetworkInstallShortcuts('))
 menu = (root / 'sphaira/source/ui/menus/nexus_menu.cpp').read_text()
 fixture = fixture.replace('// INSTALL_SOURCES_CLASS_PRODUCTION', extract('class InstallSourcesSidebar final', menu) + ';')
-start = menu.index('            App::Push<InstallSourcesSidebar>')
-end = menu.index('            });', start) + len('            });')
-fixture = fixture.replace('// SOURCES_PRODUCTION', menu[start:end])
+sources = extract('void Menu::OpenInstallSources()', menu)
+assert 'else if(selected==1)OpenInstallSources();' in menu
+fixture = fixture.replace('// SOURCES_PRODUCTION', sources[sources.index('{')+1:-1])
 with tempfile.TemporaryDirectory(prefix='nexus-nas-ui-') as directory:
     work = Path(directory)
     test = work / 'production_ui.cpp'

@@ -27,6 +27,15 @@ int main(){
         Check(!Has(message,"Move complete"));
         Check(Has(message,"switch/nexusmanager/nexus.log"));
     }
+    {TransferReport r;
+        r.copy.DescribePartial("SD","USB",1,5,3,4);
+        auto message=r.Message();
+        Check(Has(message,"(SD): 1 / 5")&&Has(message,"(USB): 3 / 4"));
+        Check(Has(message,"original game files were kept"));
+        Check(!Has(message,"could not finish")&&!Has(message,"destination may be incomplete"));
+        r.copy.DescribePartial("USB","Internal",1,2,0,0);
+        message=r.Message();Check(Has(message,"(USB): 1 / 2")&&Has(message,"could not finish"));
+    }
     {TransferReport r;r.copy.published=true;r.copy.At("Refreshing the HOME icon","move-home-refresh");
         const auto message=r.Message();
         Check(Has(message,"Files copied and verified"));

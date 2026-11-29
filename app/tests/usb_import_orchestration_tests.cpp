@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/usb_import_core.hpp"
+#include "nexus/install_diagnostics.hpp"
 #include "nexus/usb_import_diagnostic.hpp"
 #include "nexus/usb_import_scan_core.hpp"
 #include <cassert>
@@ -33,6 +34,9 @@ struct UsbImportResult {std::vector<std::string> entries;
     std::vector<uint64_t> entry_applications;size_t imported{},skipped{};Result result{};bool restart{},pending{},rolled_back{};std::string detail,report_path;};
 struct World {
     bool expect_quick{};
+    std::string failure_event;
+    u64 failure_title{};
+    unsigned last_result{};
     std::vector<std::string> trace;
     std::map<std::string,unsigned> calls;
     std::map<std::string,unsigned> fail;
@@ -49,8 +53,12 @@ struct World {
     Result Hit(const std::string& name){trace.push_back(name);const auto n=++calls[name];return fail.contains(name)&&fail[name]==n?Injected:0;}
 } world;
 namespace ui {struct ProgressBox {bool ShouldExit(){return world.cancel;} Result ShouldExitResult(){return world.cancel?Cancelled:0;}};}
-namespace nexus::reports {inline void QueueFailure(const char*,Result){}}
+namespace nexus::diagnostics {struct Operation {explicit Operation(const char* task){assert(std::string(task)=="import-usb-library");}};}
+namespace nexus::reports {inline void QueueFailure(const char*,Result rc){assert(world.last_result==rc);world.trace.emplace_back("queue.failure");}}
 namespace nexus {
+inline void Log(const char* event,Result rc,u64 value){
+    if(rc){world.failure_event=event;world.failure_title=value;world.last_result=rc;world.trace.emplace_back("log.failure");}
+}
 constexpr Result Invalid=0x1759; // MAKERESULT(Module_Libnx, LibnxError_BadInput).
 Result CheckUsbMutationAllowed(){return world.Hit("guard");}
 Result CheckUsbFirmware(){return world.Hit("firmware");}
@@ -154,7 +162,8 @@ bool Publish(Disk& d,const Journal& j){
 }
 namespace yati {
 Result VerifyExistingUsbRecord(ui::ProgressBox*,u64 generation,const ExistingUsbRecord& record,bool quick){assert(world.expect_quick==quick);assert(generation==7&&!world.pending);world.verified.push_back(record.key.id);return world.Hit("verify");}
-Result PublishExistingUsbRecord(ui::ProgressBox*,u64 generation,const ExistingUsbRecord& record,u32,bool quick){
+Result PublishExistingUsbRecord(ui::ProgressBox*,u64 generation,const ExistingUsbRecord& record,u32,bool quick,nexus::install::Diagnostic* diagnostic){
+    diagnostic->registration_stage="import-failed-open-record";
     assert(world.expect_quick==quick);
     assert(generation==7&&world.pending);
     R_TRY(world.Hit("publish.before"));
@@ -163,6 +172,7 @@ Result PublishExistingUsbRecord(ui::ProgressBox*,u64 generation,const ExistingUs
     world.home_keys[record.application_id].push_back(record.key);world.home[record.application_id]=HomeImage(world.home_keys[record.application_id]);
     if(world.unrelated_mutation)world.metadata[Key(record.key)].data[0]^=0xff;
     if(world.change_identity_after_publish)++identity_cid[0];
+    diagnostic->registration_stage="import-failed-readback-home";
     const auto result=world.Hit("publish.after");
     if(result){world.cancel=true;world.disconnected=true;}
     return result;
@@ -217,11 +227,18 @@ int main(){
     for(const auto& gate:{"ticket","indexes.publish.before","indexes.publish.after","publish.before","publish.after","finish.success"}){
         Reset();auto scan=Scan();scan.titles[0].archived_tickets.push_back({{1}});world.fail[gate]=1;
         REQUIRE(Run(scan,out)==Injected);REQUIRE(out.rolled_back&&!out.pending&&out.restart&&!world.pending&&out.imported==0);REQUIRE(world.rollback_writes==3);REQUIRE(!world.metadata[Key(scan.titles[0].record.key)].exists&&!world.home[Identity(100)].exists);REQUIRE(world.calls["badge.queue"]==0&&world.calls["launch.refresh"]==0);
+        const std::map<std::string,std::string> stages{
+            {"ticket","restore-ticket"},{"indexes.publish.before","publish-routing"},{"indexes.publish.after","publish-routing"},
+            {"publish.before","open-record"},{"publish.after","readback-home"},{"finish.success","finish-journal"}};
+        REQUIRE(world.failure_event=="import-failed-"+stages.at(gate));
+        REQUIRE(world.failure_title==Identity(100));
+        REQUIRE(world.last_result==Injected);
         if(std::string(gate)=="publish.after")REQUIRE(Mentions(out,"registering existing USB content"));
     }
     for(const auto& gate:{"pending.read","rollback.identity","rollback.home","rollback.meta","rollback.indexes","finish.rollback"}){
         Reset();world.fail["publish.after"]=1;world.fail[gate]=1;REQUIRE(Run(Scan(),out)==Injected);
         REQUIRE(out.pending&&!out.rolled_back&&out.restart&&world.pending&&out.imported==0);REQUIRE(world.calls["badge.queue"]==0);
+        REQUIRE(world.failure_event=="import-failed-readback-home"&&world.last_result==Injected);
     }
     Reset();world.unrelated_mutation=true;world.fail["publish.after"]=1;REQUIRE(Run(Scan(),out)==Injected);REQUIRE(world.rollback_writes==0&&out.pending&&world.pending&&!out.rolled_back);
     Reset();world.change_identity_after_publish=true;world.fail["publish.after"]=1;REQUIRE(Run(Scan(),out)==Injected);REQUIRE(world.rollback_writes==0&&out.pending&&world.pending&&!out.rolled_back);
@@ -233,7 +250,9 @@ int main(){
     REQUIRE(Run(family,out)==Injected);REQUIRE(out.rolled_back&&!out.pending&&out.skipped==2&&world.rollback_writes==4);
     Reset();auto two=Scan();two.titles.push_back(Title(200));world.fail["publish.after"]=2;
     REQUIRE(Run(two,out)==Injected);REQUIRE(out.imported==1&&out.skipped==1&&out.rolled_back&&!out.pending);REQUIRE(world.home[Identity(100)].exists&&!world.home[Identity(200)].exists);REQUIRE(world.metadata[Key(two.titles[0].record.key)].exists&&!world.metadata[Key(two.titles[1].record.key)].exists);
-    Reset();REQUIRE(Run(Scan(),out)==0);REQUIRE(out.imported==1&&out.skipped==0&&out.restart&&!out.pending&&!out.rolled_back);REQUIRE(world.calls["verify"]==1&&world.calls["publish.before"]==1&&world.calls["finish.success"]==1&&world.calls["badge.finish"]==1);
+    REQUIRE(world.failure_event=="import-failed-readback-home"&&world.failure_title==Identity(200));
+    REQUIRE(std::find(world.trace.begin(),world.trace.end(),"backup.confirm")<std::find(world.trace.begin(),world.trace.end(),"log.failure"));
+    Reset();REQUIRE(Run(Scan(),out)==0);REQUIRE(world.failure_event.empty());REQUIRE(out.imported==1&&out.skipped==0&&out.restart&&!out.pending&&!out.rolled_back);REQUIRE(world.calls["verify"]==1&&world.calls["publish.before"]==1&&world.calls["finish.success"]==1&&world.calls["badge.finish"]==1);
     const auto sysmmc_identity=world.current.system;
     Reset();identity_reply.magic=0x30534645;REQUIRE(Run(Scan(),out)==0);REQUIRE(world.current.system==sysmmc_identity&&out.imported==1);
     Reset();identity_reply.magic=0x30534645;identity_reply.type=1;identity_reply.start_sector=0x12345;REQUIRE(Run(Scan(),out)==0);REQUIRE(world.current.system!=sysmmc_identity&&out.imported==1);

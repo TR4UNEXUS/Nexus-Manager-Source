@@ -5,6 +5,7 @@
 #include "nexus/hats.hpp"
 #include "nexus/nx_Client.hpp"
 #include "nexus/usb_library_startup.hpp"
+#include "nexus/pc_direct_play.hpp"
 #include "nexus/usb_ticket_prepare.hpp"
 #include "nexus/progress_safety.hpp"
 #include "app.hpp"
@@ -187,6 +188,7 @@ void ResultPage(std::shared_ptr<UsbImportResult> result,Result rc,std::shared_pt
     if(result->pending)menu->SetPrimary("Restore backup"_nx,[ptr=menu.get()]{RestoreBackup(ptr);});
     else if(result->restart)menu->SetPrimary("Exit Manager"_nx,[]{App::Exit();});
     App::Push(std::move(menu));
+    if (!result->pending && !result->restart) ::nexus::hats::OfferFirmwareRecovery(rc);
 }
 void PreparationReport(std::shared_ptr<UsbTicketPrepareResult> result,Result rc){
     const auto heading=R_FAILED(rc)?"Preparation stopped"_nx:"USB preparation complete"_nx;
@@ -230,7 +232,7 @@ void Preview(std::shared_ptr<UsbImportScan> scan,bool pc){
     auto counts=CountPreview(*scan,plan);
     if(pc)std::stable_partition(counts.order.begin(),counts.order.end(),[&](size_t i){return counts.selected[i];});
     std::vector<ReviewRow> rows;
-    const auto summary="Games ready: "_nx+std::to_string(plan.summary.repairable_games)+"  /  "+std::to_string(counts.ready)+" items to verify"_nx;
+    const auto summary="Games ready: "_nx+std::to_string(plan.summary.repairable_games)+"  /  "+std::to_string(counts.ready)+(pc?" items"_nx:" items to verify"_nx);
     const auto note="Need checking: "_nx+std::to_string(plan.summary.blocked_games)+"  /  "+view::ReadyBreakdown(counts);
     std::string details=summary+"\n\n"+note+"\n\nOther items: "_nx+view::OtherBreakdown(counts)+"\n\nBase games, updates and DLC are checked and repaired together as game families. Healthy USB members are included when another member needs repair. A missing or unsafe member blocks that family's changes. Native registrations are kept and newer installed versions are not downgraded. DLC items include DLC updates.\n\nYour USB game files and saves stay in place."_nx;
     if(!scan->detail.empty())details+="\n\nScan details:\n"_nx+scan->detail;
@@ -251,19 +253,14 @@ void Preview(std::shared_ptr<UsbImportScan> scan,bool pc){
     menu->SetIcons(scan);
     if(!scan->titles.empty())menu->SetSecondary("Prepare USB"_nx,[scan]{PreparationHelp(scan);});
     if(counts.ready&&plan.summary.repairable_games)menu->SetPrimary(pc?"Add games to HOME"_nx:"Repair ready games"_nx,[pc,scan,counts,families=plan.summary.repairable_games,ptr=menu.get()]{
-        auto consumed=std::make_shared<bool>();
         if(pc){
-            App::Push<OptionBox>("Quick add checks the file sizes, headers, metadata and original tickets. Full check also reads every game file before adding it to HOME."_nx,"Full check"_nx,"Quick add"_nx,1,[scan,ptr,consumed](auto choice){
-                if(*consumed)return;
-                *consumed=true;
-                if(!choice || ptr->ShouldPop())return;
-                ptr->StopIcons();ptr->SetPop();
-                if(*choice==1){AddPcGames(scan);return;}
-                auto result=std::make_shared<UsbImportResult>();
-                App::Push<ProgressBox>(0,"Add games to HOME"_nx,"Checking existing USB content"_nx,[scan,result](ProgressBox* p){return ImportUsbLibrary(p,*scan,*result);},[scan,result](Result rc){ResultPage(result,rc,scan);},ProgressBoxOption::None,nexus::safety::Operation::MayWrite);
-            });
+            if(ptr->ShouldPop())return;
+            ptr->StopIcons();
+            ptr->SetPop();
+            AddPcGames(scan);
             return;
         }
+        auto consumed=std::make_shared<bool>();
         App::Push<OptionBox>(("Repair "_nx+std::to_string(families)+(families==1?" game?\n\n"_nx:" games?\n\n"_nx))+view::ReadyBreakdown(counts)+"\n\nNexus verifies the USB files and backs up this system's game records first. Each family's USB base game, updates and DLC are handled together, including healthy USB members. Native registrations are kept. Game files and saves stay in place. Blocked families are skipped and listed in the report.\n\nGame permissions added during repair remain installed after a rollback. Keep SD and USB connected, then fully restart the Switch afterward."_nx,"Cancel"_nx,"Repair games"_nx,0,[scan,ptr,consumed](auto choice){
             if(*consumed)return;*consumed=true;
             if(!choice||*choice!=1||ptr->ShouldPop())return;ptr->StopIcons();ptr->SetPop();auto result=std::make_shared<UsbImportResult>();
@@ -288,15 +285,52 @@ void ScanAndPreview(bool pc=false,u64 only_application=0){
             auto menu=std::make_unique<ReviewMenu>("Finish recovery first"_nx,"An earlier USB import was interrupted"_nx,"Restore its backup before adding, installing or moving games."_nx,std::vector<ReviewRow>{{"Why recovery is needed"_nx,"Your USB game files and saves remain in place"_nx,"An earlier import has a saved recovery journal. Restore the previous registration and routing before making more changes. Keep all import backup folders.\n\nFully restart the Switch after restoration. Game permissions already installed remain installed."_nx}});
             menu->SetPrimary("Restore backup"_nx,[ptr=menu.get()]{RestoreBackup(ptr);});App::Push(std::move(menu));return;
         }
-        if(R_FAILED(rc)||!scan->complete){App::Push<OptionBox>(Failure("The USB scan could not finish."_nx,scan->detail,rc,"No library changes were made. Review the diagnostic before retrying."_nx),"Back"_nx,[](auto){});return;}
+        if (R_FAILED(rc) || !scan->complete) {
+            const auto reason = Failure("The USB scan could not finish."_nx,scan->detail,rc,"No library changes were made. Review the diagnostic before retrying."_nx);
+            if (!::nexus::hats::OfferFirmwareRecovery(rc, reason))
+                App::Push<OptionBox>(reason,"Back"_nx,[](auto){});
+            return;
+        }
         if(only_application)std::erase_if(scan->titles,[&](const auto& row){return row.record.application_id!=only_application;});
         Preview(scan,pc);
     },ProgressBoxOption::None,nexus::safety::Operation::ReadOnly);
 }
 }
+static void AddDirectPlayGames(std::shared_ptr<std::vector<PcDirectPlay>> items) {
+    auto rows=std::make_shared<std::vector<ReviewRow>>();
+    auto added=std::make_shared<size_t>();
+    App::Push<ui::ProgressBox>(0,"Direct Play USB"_nx,"Adding games to HOME"_nx,[items,rows,added](ui::ProgressBox* p)->Result{
+        for(size_t i=0;i<items->size();++i) {
+            R_TRY(p->ShouldExitResult());
+            const auto& item=(*items)[i];nexus::Client usb;
+            R_TRY(usb.Check(item.generation));
+            std::string detail;
+            ui::ProgressScope scope(p,i*10000/items->size(),(i+1)*10000/items->size());
+            auto rc=ImportPcDirectPlay(p,item,detail);
+            nexus::Log("pc-direct-play-import",rc,item.family);
+            auto label=item.name.substr(0,16);
+            if(R_SUCCEEDED(rc)){++*added;label=detail.substr(detail.find_last_of('/')+1);}
+            else detail+="\n"+Diagnostic(rc);
+            rows->push_back({label,R_SUCCEEDED(rc)?"Ready on HOME"_nx:"Needs attention"_nx,detail,item.family});
+            R_TRY(p->ShouldExitResult());
+        }
+        return 0;
+    },[rows,added,items](Result rc){
+        auto summary="Ready on HOME: "_nx+std::to_string(*added)+" / "+std::to_string(items->size());
+        if(R_FAILED(rc))summary+="\n"+Diagnostic(rc);
+        App::Push(std::make_unique<ReviewMenu>("Direct Play USB"_nx,summary,
+            "Keep the drive connected to play. To retry a game, open Install Games → Import from PC."_nx,std::move(*rows)));
+        ResumePcInstallDetection();
+    },ui::ProgressBoxOption::None,nexus::safety::Operation::MayWrite);
+}
+bool DispatchPcDirectPlay(){
+    auto items=TakeDetectedDirectPlay();
+    if(!items)return false;
+    AddDirectPlayGames(std::move(items));return true;
+}
 void AddPcGames(std::shared_ptr<UsbImportScan> scan){
     auto result=std::make_shared<UsbImportResult>();
-    App::Push<ui::ProgressBox>(0,"Add games to HOME"_nx,"Checking files and original tickets"_nx,[scan,result](ui::ProgressBox* p){
+    App::Push<ui::ProgressBox>(0,"Add games to HOME"_nx,"Adding game to HOME"_nx,[scan,result](ui::ProgressBox* p){
         return ImportUsbLibrary(p,*scan,*result,true);
     },[scan,result](Result rc){ResultPage(result,rc,scan);},ui::ProgressBoxOption::None,nexus::safety::Operation::MayWrite);
 }
@@ -308,15 +342,25 @@ void DisplayUsbImport(){
 void DisplayPcUsbImport(u64 only_application){
     StopUsbLibraryStartupCheck();
     if(App::IsApplet()||!::nexus::hats::SupportsPcLibrary()){
-        App::Push<ui::OptionBox>("Open Nexus Manager from HOME on Nexus HATS NX1 to import games from your PC."_nx,"Back"_nx,[](auto){});return;
+        App::Push<ui::OptionBox>("Open Nexus Manager from HOME on Nexus HATS NX1 or NX2 to import games from your PC."_nx,"Back"_nx,[](auto){});return;
     }
     auto receipts=std::make_shared<std::vector<PcRemoval>>();
-    App::Push<ui::ProgressBox>(0,"Import from PC"_nx,"Checking PC changes"_nx,[receipts](ui::ProgressBox* p)->Result{
-        R_TRY(ncmInitialize());ON_SCOPE_EXIT(ncmExit());R_TRY(::nexus::CheckUsbFirmware());return ListPcRemovals(p,*receipts);
-    },[receipts,only_application](Result rc){
+    auto direct=std::make_shared<std::vector<PcDirectPlay>>();
+    App::Push<ui::ProgressBox>(0,"Import from PC"_nx,"Checking PC changes"_nx,[receipts,direct](ui::ProgressBox* p)->Result{
+        R_TRY(ncmInitialize());ON_SCOPE_EXIT(ncmExit());R_TRY(::nexus::CheckUsbFirmware());
+        R_TRY(ListPcRemovals(p,*receipts));
+        nexus::Client usb;nexus::Status status{};
+        R_TRY(usb.Query(status));R_UNLESS(status.Available(),nexus::Unavailable);
+        return ListPcDirectPlay(status.generation,*direct);
+    },[receipts,direct,only_application](Result rc){
         if(R_FAILED(rc)){App::PushErrorBox(rc,"Could not read the PC changes on this USB drive."_nx);return;}
-        if(only_application)std::erase_if(*receipts,[&](const auto& r){return r.game!=only_application||!r.filename.ends_with(".swap");});
-        if(receipts->empty()){ScanAndPreview(true,only_application);return;}
+        if(only_application)std::erase_if(*receipts,[&](const auto& r){return r.game!=only_application||(!r.filename.ends_with(".swap") && !r.filename.ends_with(".sync"));});
+        if(only_application)std::erase_if(*direct,[&](const auto& row){return row.family!=only_application;});
+        if(receipts->empty()){
+            if(!direct->empty())AddDirectPlayGames(direct);
+            else ScanAndPreview(true,only_application);
+            return;
+        }
         std::string ids;for(size_t i=0;i<std::min<size_t>(6,receipts->size());++i){char text[32];snprintf(text,sizeof(text),"\n%016llX",static_cast<unsigned long long>((*receipts)[i].game));ids+=text;}
         App::Push<ui::OptionBox>("USB games changed on PC: "_nx+std::to_string(receipts->size())+ids+"\n\nUpdate the matching USB entries on HOME? SD and internal copies and saved progress are kept."_nx,"Skip"_nx,"Update HOME"_nx,0,[receipts,only_application](auto choice){
             if(!choice)return;if(*choice!=1)return;
@@ -325,7 +369,7 @@ void DisplayPcUsbImport(u64 only_application){
                 for(const auto& entry:*receipts){R_TRY(p->ShouldExitResult());bool changed{};R_TRY(FinishPcRemoval(p,entry,changed));*count+=changed;}return 0;
             },[count,only_application](Result result){
                 if(R_FAILED(result)){App::PushErrorBox(result,"PC sync stopped. Reopen Import from PC to review the remaining changes."_nx);return;}
-                App::Push<ui::OptionBox>("Games updated on HOME: "_nx+std::to_string(*count)+"\n\nRestart the Switch after finishing your USB changes."_nx,"Continue"_nx,[only_application](auto){if(!only_application)ScanAndPreview(true);});
+                App::Push<ui::OptionBox>("Games updated on HOME: "_nx+std::to_string(*count)+"\n\nRestart the Switch after finishing your USB changes."_nx,"Continue"_nx,[only_application](auto){if(!only_application)DisplayPcUsbImport();});
             },ui::ProgressBoxOption::None,nexus::safety::Operation::MayWrite);
         });
     },ui::ProgressBoxOption::None,nexus::safety::Operation::ReadOnly);

@@ -41,13 +41,18 @@ int main(){
  Reset();const std::string legacy="NEXUS-REPORTS-1 enabled\n";disk[Choice]={legacy.begin(),legacy.end()};assert(Preference()==-1&&OfferChoice());
  const auto add_crash=[](long long age,const char* title="010013c00e930000"){
   char name[64];snprintf(name,sizeof(name),"%011lld_%s.log",(long long)std::time(nullptr)-age,title);
-  const std::string body=std::string("Atmosphere Crash Report (v1.7):\nResult: 0x299C02\nProgram ID: ")+title+"\nType: User Break\nRegisters: PRIVATE_RAW_MEMORY\npassword: PRIVATE_PASSWORD\n";
+  const std::string body=std::string("Atmosph\u00e8re Crash Report (v1.7):\nNexus HATS: NX2\nResult: 0x299C02\nProgram ID: ")+title+"\nType: User Break\nRegisters: PRIVATE_RAW_MEMORY\npassword: PRIVATE_PASSWORD\n";
   disk[std::string("/atmosphere/crash_reports/")+name]={body.begin(),body.end()};return std::string(name);
  };
  Reset();assert(!SetPreference(true));auto crash_name=add_crash(60);cancel=false;CollectIdleObservations();assert(Queued()==1);
  assert(disk.contains(std::string(Root)+"/last-crash.txt"));
  for(const auto&[name,bytes]:disk)if(name.ends_with(".json")){
   const std::string body(bytes.begin(),bytes.end());bool manual=true;assert(QueuedPayload(body,manual)&&!manual);
+  const auto capture=body.find("event=report-auto-game-crash");
+  const auto identity=body.find("event=report-crash-hats-sequence rc=0x00000000 value=2",capture);
+  const auto origin=body.find("event=report-origin",identity);
+  assert(capture<identity&&identity<origin&&origin!=body.npos);
+  assert(body.find("Nexus HATS:")==body.npos);
   assert(body.find("report-auto-game-crash")!=body.npos&&body.find("PRIVATE_RAW_MEMORY")==body.npos&&body.find("PRIVATE_PASSWORD")==body.npos);
  }
  assert(!ClearQueued());crash_scanned=false;cancel=false;CollectIdleObservations();assert(!Queued());

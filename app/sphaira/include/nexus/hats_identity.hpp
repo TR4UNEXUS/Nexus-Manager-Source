@@ -25,6 +25,9 @@ inline unsigned EditionCode(std::string_view edition) {
     if(edition=="nexus-themed-hoc")return 3;
     return 0;
 }
+inline constexpr bool PcLibrarySequence(unsigned sequence) {
+    return sequence == 1 || sequence == 2;
+}
 inline bool ReadIdentity(std::string_view json,Identity& out) {
     out={};if(json.empty()||json.size()>4096)return false;
     auto* doc=yyjson_read(json.data(),json.size(),0);if(!doc)return false;

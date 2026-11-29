@@ -40,7 +40,7 @@ Operation::~Operation(){Log("operation-ended",0,operation);operation=previous;op
 void Log(const char* phase,Result result,u64 value){
     if(phase&&!result){
         if(!strcmp(phase,"operation-begin"))current_game=0;
-        if(!strcmp(phase,"install-content-program-id")||!strcmp(phase,"install-package-title-id")||!strcmp(phase,"move-begin-M4"))current_game=value;
+        if(!strcmp(phase,"install-content-program-id")||!strcmp(phase,"install-package-title-id")||!strcmp(phase,"move-begin-M4")||!strcmp(phase,"import-title-id"))current_game=value;
     }
     std::scoped_lock lock(log_mutex);
     mkdir("sdmc:/switch/nexusmanager",0777);

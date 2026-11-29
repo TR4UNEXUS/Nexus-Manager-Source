@@ -65,7 +65,7 @@ Result ExistingCollection(const ExistingUsbRecord& rec,CnmtCollection& cnmt){cnm
 namespace source {struct Base{virtual Result Read(void*,s64,s64,u64*)=0;};}
 namespace ncm {struct ContentStorageRecord{Key key;u32 storage_id;};}
 namespace ns {Result GetApplicationRecords(u64,std::vector<ncm::ContentStorageRecord>&){return 0;}}
-namespace nexus {enum class Target{Usb};namespace install{struct Diagnostic{};}}
+namespace nexus {enum class Target{Usb};namespace install{struct Diagnostic{const char* registration_stage="import-failed-open-record";};}}
 constexpr int NcmStorageId_SdCard=5;
 struct ConfigOverride{nexus::Target nexus_target{};u64 nexus_destination_generation{};nexus::install::Diagnostic* diagnostic{};bool archive_usb_tickets{};};
 static int ensured{},commits{},deep_calls{};static bool reject_route=false;
@@ -97,26 +97,28 @@ int main(){
     ui::ProgressBox p;
     const auto check=[&](bool full,bool tickets,u64 generation=31){return InspectExisting(&p,generation,cnmt,{},tickets?ExistingCheck::BeforeRegistration:full?ExistingCheck::Full:ExistingCheck::QuickPc);};
     assert(!check(false,false));
-    assert(nexus::bytes_read[payload.content_id]==sizeof(nca::Header));
-    assert(nexus::bytes_read[cnmt.content_id]==cnmt.expected_size+sizeof(nca::Header));
+    assert(nexus::bytes_read[payload.content_id]==0);
+    assert(nexus::bytes_read[cnmt.content_id]==cnmt.expected_size);
     assert(check(false,true)==Result_YatiTicketNotFound);es::ticket=true;
     assert(!check(false,true));
     ExistingUsbRecord record{{},100,cnmt};
-    auto publish=[&](bool quick){return PublishExistingUsbRecord(&p,31,record,0,quick,nullptr);};
+    nexus::install::Diagnostic diagnostic;
+    auto publish=[&](bool quick){return PublishExistingUsbRecord(&p,31,record,0,quick,&diagnostic);};
     es::ticket=false;assert(publish(true)==Result_YatiTicketNotFound && !ensured && !commits);
+    assert(std::string(diagnostic.registration_stage)=="import-failed-check-files-and-tickets");
     es::ticket=true;nexus::bytes_read.clear();
     assert(!publish(true) && ensured==2 && commits==1 && !deep_calls);
     assert(nexus::bytes_read[payload.content_id]==sizeof(nca::Header));
-    reject_route=true;assert(publish(true)==12 && commits==1);reject_route=false;
+    reject_route=true;assert(publish(true)==12 && commits==1);assert(std::string(diagnostic.registration_stage)=="import-failed-register-content");reject_route=false;
     assert(!publish(false) && deep_calls==1);
     auto& bytes=nexus::disk[payload.content_id];
     const auto previous=bytes[offsetof(nca::Header,content_type)];bytes[offsetof(nca::Header,content_type)]=NcmContentType_Control;
-    assert(check(false,false));bytes[offsetof(nca::Header,content_type)]=previous;
+    assert(!check(false,false) && check(false,true));bytes[offsetof(nca::Header,content_type)]=previous;
     nexus::disk[payload.content_id][bytes.size()/2]^=1;
     assert(!check(false,false) && check(true,false)==Result_YatiInvalidNcaSha256);
     nexus::disk[cnmt.content_id].back()^=1;assert(check(false,false)==Result_YatiInvalidNcaSha256);
     nexus::disk[cnmt.content_id].back()^=1;assert(check(false,false,99));
     nexus::disk[payload.content_id].pop_back();assert(check(false,false));
     nexus::disk.erase(payload.content_id);assert(check(false,false));
-    std::cout<<"8 MiB synthetic game read one header in quick preflight; deep verification detected an interior change. Metadata, ticket, missing-file, length and generation checks passed.\n";
+    std::cout<<"8 MiB synthetic game used zero payload reads in PC preflight and one header during registration. Deep verification, metadata, ticket, missing-file, length and generation checks passed.\n";
 }

@@ -11,6 +11,7 @@ struct UsbImportResult {
     bool restart{},pending{},rolled_back{};
     std::string detail,report_path;
 };
+Result UsbImportSystemIdentity(std::array<u8,32>& out);
 Result UsbImportPending(bool& pending);
 Result ImportUsbLibrary(ui::ProgressBox*,const UsbImportScan&,UsbImportResult&,bool quick_pc_import=false);
 Result RestoreUsbImport(ui::ProgressBox*,UsbImportResult&);

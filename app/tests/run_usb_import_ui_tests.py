@@ -33,12 +33,14 @@ assert 'StopUsbLibraryStartupCheck();' in function(production, 'void DisplayUsbI
 actions_start = menu.index('    if(page==Page::Installed){', menu.index('void Menu::SetupActions()'))
 actions = function(menu[actions_start:], '    if(page==Page::Installed){')
 cases = cases.replace('// LIBRARY_INSTALLED_ACTIONS', actions[actions.index('{')+1:-1])
-touch_start = menu.index('            if(touch->in_range({850,110,376,46}))')
-cases = cases.replace('// LIBRARY_IMPORT_TOUCH', menu[touch_start:menu.index('\n', touch_start)])
+touch_start = menu.index('            if(touch->in_range({340,110,262,46}))')
+touch_end = menu.index('            const auto start=view::PageStart', touch_start)
+cases = cases.replace('// LIBRARY_IMPORT_TOUCH', menu[touch_start:touch_end])
 draw_start = menu.index('        Text(vg,54,116,28,', menu.index('void Menu::Draw('))
 draw_end = menu.index('        if(games.empty())', draw_start)
 cases = cases.replace('// LIBRARY_IMPORT_DRAW', menu[draw_start:draw_end])
 assert menu.index('nexusdialog::Button(vg,{850,110,376,46}', draw_start) < draw_end
+assert 'OpenDirectNsp' not in actions and 'Direct NSP Link' not in menu[draw_start:draw_end]
 assert '"Import USB games into this system",[]{nexusapp::DisplayUsbImport();}' not in menu
 assert '"Installed games"' in menu and '"My games"' not in menu
 fixture = fixture.replace('// USB_IMPORT_GUIDED_CASES', cases)
@@ -46,6 +48,9 @@ assert fixture.count('// USB_IMPORT_UI_PRODUCTION') == 1
 icons = (root / 'sphaira/include/ui/usb_import_icons.hpp').read_text()
 fixture = fixture.replace('// USB_ICON_CACHE_PRODUCTION', '\n'.join(line for line in icons.splitlines() if not line.lstrip().startswith('#')))
 fixture = fixture.replace('// USB_IMPORT_UI_PRODUCTION', production)
+hats = (root / 'sphaira/source/nexus/hats.cpp').read_text()
+fixture = fixture.replace('// FIRMWARE_RECOVERY_PRODUCTION',
+                          function(hats, 'bool ReadInstalledIdentity(') + '\n' + function(hats, 'bool OfferFirmwareRecovery('))
 network = (root / 'sphaira/source/nexus/network_locations.cpp').read_text()
 session = network[network.index('struct Session {'):network.index('using SessionPtr=')]
 save = network[network.index('std::vector<Connection> Load()'):network.index('struct Hash {')]
@@ -54,6 +59,9 @@ with tempfile.TemporaryDirectory(prefix='nexus-import-ui-') as directory:
     work = Path(directory)
     source = work / 'production_ui_tests.cpp'
     source.write_text(fixture)
+    yyjson = root / 'vendor/yyjson/src'
+    yyobj = work / 'yyjson.o'
+    subprocess.run(['cc', '-O2', '-c', str(yyjson / 'yyjson.c'), '-o', str(yyobj)], check=True)
     for optimization in ('-O0', '-O2'):
         binary = work / ('usb_import_ui' + optimization)
         subprocess.run(['g++', '-std=c++20', optimization, '-UNDEBUG',
@@ -61,5 +69,5 @@ with tempfile.TemporaryDirectory(prefix='nexus-import-ui-') as directory:
                         '-Wextra', '-Werror', '-Wno-misleading-indentation',
                         '-I', str(root / 'sphaira/include'),
                         '-I', str(root / 'tests'),
-                        str(source), '-o', str(binary)], check=True)
+                        '-I', str(yyjson), str(source), str(yyobj), '-o', str(binary)], check=True)
         subprocess.run([str(binary)], check=True)

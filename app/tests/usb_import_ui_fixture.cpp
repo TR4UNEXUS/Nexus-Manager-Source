@@ -17,6 +17,8 @@
 #include "nexus/network_location_core.hpp"
 #include "nexus/network_session_passwords.hpp"
 #include "ui/usb_import_view.hpp"
+#include "nexus/hats_identity.hpp"
+#include "nexus/error_presentation.hpp"
 using u64=std::uint64_t;using Result=std::uint32_t;using s64=std::int64_t;
 constexpr Result Fault=123,Cancelled=456;
 #include "network_socket_ui_mock.hpp"
@@ -27,6 +29,7 @@ constexpr Result Fault=123,Cancelled=456;
 #define R_UNLESS(expression,result) do { if(!(expression))return (result); } while(false)
 namespace nexus {constexpr Result Invalid=20,Unavailable=21;}
 namespace nexus::hats {inline bool compatible=true;bool SupportsPcLibrary(){return compatible;}}
+namespace nexus::hats {bool OfferFirmwareRecovery(Result, const std::string& = {});}
 namespace nexus {inline Result pc_firmware_rc{};Result CheckUsbFirmware(){return pc_firmware_rc;}}
 inline Result ncmInitialize(){return 0;}inline void ncmExit(){}
 #define ON_SCOPE_EXIT(expr) ((void)0)
@@ -116,7 +119,7 @@ struct App {
     static NVGcontext* GetVg(){static NVGcontext vg;return &vg;}
     static int GetDefaultImage(){return 1;}
     static bool IsApplet(){return applet;}
-    static void PushErrorBox(Result,const std::string& message){Push<ui::OptionBox>(message,"Back",[](auto){});}
+    static void PushErrorBox(Result rc,const std::string& message){if(!nexus::hats::OfferFirmwareRecovery(rc,message))Push<ui::OptionBox>(message,"Back",[](auto){});}
     static void Exit(){exited=true;}
     static void Focus(){if(menu)menu->focused=!option&&!progress;}
     template<class T,class... Args>static void Push(Args&&... args){
@@ -216,6 +219,23 @@ UsbImportArtwork ReadUsbImportArtwork(u64 generation,const UsbImportFamily& fami
 }
 }
 // USB_ICON_CACHE_PRODUCTION
+namespace nexus::support {
+using Bytes=std::vector<unsigned char>;
+inline std::string card_identity;
+struct Storage {
+    Result Open(){return 0;}
+    Result Read(const char* path,size_t,Bytes& bytes){
+        assert(std::string_view(path)==hats::IdentityPath);
+        bytes.assign(card_identity.begin(),card_identity.end());return 0;
+    }
+};
+}
+namespace nexus::hats {
+#define R_VALUE(r) ((r)&0x3fffffu)
+using sphaira::App;
+using sphaira::ui::OptionBox;
+// FIRMWARE_RECOVERY_PRODUCTION
+}
 // USB_IMPORT_UI_PRODUCTION
 namespace networkcheck {
 using u32=std::uint32_t;using Connection=nexus::network::Connection;

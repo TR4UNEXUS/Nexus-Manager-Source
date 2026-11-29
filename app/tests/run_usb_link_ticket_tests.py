@@ -48,6 +48,7 @@ namespace nexusapp {std::string CanonicalUsbContentPath(int id){assert(id==7);re
 struct Nca{int content_id{7};};
 struct Destination{int ensured{},routed{};Result error{};Result EnsureRegistered(int id,u64 size){assert(id==7&&size==4096);++ensured;return error;}Result Verify(int,int,u64){++routed;return error;}};
 struct Yati {
+ std::string linked_package;
  bool reuse_existing_usb_only{true},defer_reuse_publication{true};u64 usb_generation{10};int cs{};
  struct Diagnostic{std::string text;} diag;Diagnostic* diagnostic=&diag;
  Destination dest;Destination* destination=&dest;
@@ -59,6 +60,7 @@ int main(){Yati y;std::vector<TikCollection> tickets{{{7}}};
  assert(!y.CheckReuseTicket({{0}},{})); // ticketless XCI/game content
  assert(!y.CheckReuseTicket({{7}},tickets));
  es::common={{7}};assert(!y.CheckReuseTicket({{7}},{}));
+ y.linked_package="/games/example.nsp";assert(!y.CheckReuseTicket({{7}},tickets));y.linked_package.clear();
  es::common.clear();es::personal={{7}};assert(!y.CheckReuseTicket({{7}},{}));
  es::personal.clear();assert(y.CheckReuseTicket({{7}},{})==Result_YatiTicketNotFound);
  es::error=70;y.diag.text.clear();assert(y.CheckReuseTicket({{7}},{})==70&&y.diag.text.empty());es::error=0;

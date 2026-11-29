@@ -10,6 +10,7 @@
 
 #include "app.hpp"
 #include "nexus/transfer.hpp"
+#include "nexus/hats.hpp"
 #include "nexus/lifecycle.hpp"
 #include "nexus/problem_reports.hpp"
 #include "nexus/usb_library_startup.hpp"
@@ -726,6 +727,10 @@ void App::NotifyFlashLed() {
 
 Result App::PushErrorBox(Result rc, const std::string& message) {
     if (R_FAILED(rc)) {
+        if (nexus::hats::OfferFirmwareRecovery(rc, message)) {
+            log_write("[ERROR] USB firmware compatibility: 0x%X %s\n", R_VALUE(rc), message.c_str());
+            return rc;
+        }
         App::Push<ui::ErrorBox>(rc, message);
     }
     return rc;

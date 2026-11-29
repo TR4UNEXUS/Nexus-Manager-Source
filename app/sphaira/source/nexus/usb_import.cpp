@@ -1,9 +1,11 @@
 #include "nexus/problem_reports.hpp"
+#include "nexus/diagnostics.hpp"
 #include "nexus/localize.hpp"
 #include "nexus/routing_backup.hpp"
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/usb_import.hpp"
 #include "nexus/usb_import_core.hpp"
+#include "nexus/install_diagnostics.hpp"
 #include "nexus/usb_import_diagnostic.hpp"
 #include "nexus/usb_import_guard.hpp"
 #include "nexus/usb_ticket_store.hpp"
@@ -275,6 +277,7 @@ void SaveReport(Disk& d,UsbImportResult& out){
     if(d.WriteNew(tmp,bytes)&&d.Commit()&&d.Rename(tmp,name)&&d.Commit())out.report_path="SD:"+std::string(name);
 }
 }
+Result UsbImportSystemIdentity(std::array<u8,32>& out){return SystemIdentity(out);}
 Result UsbImportPending(bool& pending){pending=false;Disk d;R_TRY(d.Open(false));Image f;R_UNLESS(d.Read(core::Pending,f),Failure(d));pending=f.exists;return 0;}
 Result RestoreUsbImport(ui::ProgressBox* p,UsbImportResult& out){
     out={};Disk d;
@@ -308,13 +311,22 @@ Result RestoreUsbImport(ui::ProgressBox* p,UsbImportResult& out){
     return result;
 }
 Result ImportUsbLibrary(ui::ProgressBox* p,const UsbImportScan& scan,UsbImportResult& out,bool quick_pc_import){
+    nexus::diagnostics::Operation diagnostic_scope("import-usb-library");
+    // Preserve the operation that stopped. Rollback, report writing and the
+    // console backup can all change Disk::step before the upload is captured.
+    const char* failure_event="import-failed-request";
+    u64 failure_title{};
     const auto operation=[&]()->Result{
     out={};Disk d;d.progress=p;d.generation=scan.generation;
     const auto operation=[&]()->Result{
     R_UNLESS(p&&scan.complete&&scan.generation,nexus::Invalid);
+    failure_event="import-failed-open-services";
     R_TRY(d.Open(true));
+    failure_event="import-failed-pending-recovery";
     d.step="checking unfinished USB recovery work"_nx;R_TRY(nexus::CheckUsbMutationAllowed());
+    failure_event="import-failed-firmware-check";
     d.step="checking USB firmware compatibility"_nx;R_TRY(nexus::CheckUsbFirmware());
+    failure_event="import-failed-check-drive";
     R_UNLESS(d.Check(),Failure(d));
     nexus::usbimport::WorkerScope worker;
     std::map<u64,std::vector<const UsbImportTitle*>> groups;
@@ -337,7 +349,10 @@ Result ImportUsbLibrary(ui::ProgressBox* p,const UsbImportScan& scan,UsbImportRe
     for(auto& [application,rows]:groups){
         std::sort(rows.begin(),rows.end(),[](const auto* a,const auto* b){return a->record.key.type<b->record.key.type;});
         core::Journal j;
+        failure_title=application;
+        failure_event="import-failed-check-drive";
         if(!d.Check()){final=Failure(d);break;}
+        failure_event="import-failed-snapshot-family";
         if(!SnapshotFamily(d,rows,j)){
             const bool failed=R_FAILED(d.rc);
             const auto reason=failed?core::FailureDetail(d.step,d.rc):
@@ -349,9 +364,16 @@ Result ImportUsbLibrary(ui::ProgressBox* p,const UsbImportScan& scan,UsbImportRe
         // Check all records in the family before any live registration. A bad
         // update must not leave a partially imported base game behind.
         ShowUsbImportGame(p,scan.generation,rows);
-        d.step=quick_pc_import?"Checking USB files"_nx:"verifying existing USB content hashes"_nx;
-        for(const auto* row:rows){final=yati::VerifyExistingUsbRecord(p,scan.generation,row->record,quick_pc_import);if(R_FAILED(final))break;}
+        d.step=quick_pc_import?"reading and validating USB game metadata"_nx:"verifying existing USB content hashes"_nx;
+        failure_event="import-failed-verify-usb-files";
+        for(const auto* row:rows){
+            failure_title=row->record.key.id;
+            final=yati::VerifyExistingUsbRecord(p,scan.generation,row->record,quick_pc_import);
+            if(R_FAILED(final))break;
+        }
         if(R_FAILED(final)){for(const auto* row:rows){handled.insert(row);++out.skipped;report_entry(row->record.application_id,"Not imported: "_nx+Label(*row)+" - verification failed or the scan was cancelled; no registration for this game."_nx);}break;}
+        failure_event="import-failed-activate-journal";
+        failure_title=application;
         if(!d.Directory("/atmosphere")||!d.Directory(nexus::repair::Folder)||!Activate(d,j)){
             // Rename may have succeeded before an SD commit error. Check the
             // marker rather than assuming failure means nothing was activated.
@@ -362,14 +384,44 @@ Result ImportUsbLibrary(ui::ProgressBox* p,const UsbImportScan& scan,UsbImportRe
         final=[&]()->Result{
             d.step="restoring saved tickets for this system"_nx;
             std::set<std::array<u8,16>> imported_tickets;
-            for(const auto* row:rows)for(const auto& rights:row->archived_tickets){std::array<u8,16> id{};memcpy(id.data(),&rights,16);if(imported_tickets.insert(id).second)R_TRY(ImportUsbTicketPair(scan.generation,rights));}
+            failure_event="import-failed-restore-ticket";
+            for(const auto* row:rows){
+                failure_title=row->record.key.id;
+                for(const auto& rights:row->archived_tickets){
+                    std::array<u8,16> id{};
+                    memcpy(id.data(),&rights,16);
+                    if(imported_tickets.insert(id).second)R_TRY(ImportUsbTicketPair(scan.generation,rights));
+                }
+            }
+            failure_event="import-failed-publish-routing";
+            failure_title=application;
             d.step="publishing USB routing indexes"_nx;
             if(j.before!=j.after)R_UNLESS(nexus::repair::Publish(d,{j.nonce,j.before,j.after}),Failure(d));
             d.step="registering existing USB content and HOME records"_nx;
-            for(const auto* row:rows){R_UNLESS(d.Check(),Failure(d));R_TRY(yati::PublishExistingUsbRecord(p,scan.generation,row->record,0,quick_pc_import));}
-            Snapshot indexes;Image home;R_UNLESS(d.Indexes(indexes)&&core::SameIndexes(indexes,j.after)&&d.HomeRead(application,home)&&home==j.home_after,Failure(d));
-            for(const auto& m:j.metadata){Image actual;R_UNLESS(d.MetaRead(m.key,actual)&&actual==m.after,Failure(d));}
-            R_UNLESS(d.Check()&&d.Finish(j,true),Failure(d));return 0;
+            for(const auto* row:rows){
+                failure_title=row->record.key.id;
+                failure_event="import-failed-check-drive";
+                R_UNLESS(d.Check(),Failure(d));
+                nexus::install::Diagnostic publication;
+                const auto rc=yati::PublishExistingUsbRecord(p,scan.generation,row->record,0,quick_pc_import,&publication);
+                if(R_FAILED(rc)){failure_event=publication.registration_stage;return rc;}
+            }
+            failure_title=application;
+            failure_event="import-failed-verify-routing";
+            Snapshot indexes;R_UNLESS(d.Indexes(indexes)&&core::SameIndexes(indexes,j.after),Failure(d));
+            failure_event="import-failed-verify-home";
+            Image home;R_UNLESS(d.HomeRead(application,home)&&home==j.home_after,Failure(d));
+            failure_event="import-failed-verify-metadata";
+            for(const auto& m:j.metadata){
+                failure_title=m.key.id;
+                Image actual;R_UNLESS(d.MetaRead(m.key,actual)&&actual==m.after,Failure(d));
+            }
+            failure_title=application;
+            failure_event="import-failed-check-drive";
+            R_UNLESS(d.Check(),Failure(d));
+            failure_event="import-failed-finish-journal";
+            R_UNLESS(d.Finish(j,true),Failure(d));
+            return 0;
         }();
         if(R_FAILED(final)){
             out.detail=core::FailureDetail(d.step,final);
@@ -410,7 +462,11 @@ Result ImportUsbLibrary(ui::ProgressBox* p,const UsbImportScan& scan,UsbImportRe
 
     };
     const auto result=operation();
-    if(!p || !p->ShouldExit())nexus::reports::QueueFailure("import",result);
+    if(R_FAILED(result)){
+        nexus::Log("import-title-id",0,failure_title);
+        nexus::Log(failure_event,result,failure_title);
+        if(!p || !p->ShouldExit())nexus::reports::QueueFailure("import",result);
+    }
     return result;
 }
 }

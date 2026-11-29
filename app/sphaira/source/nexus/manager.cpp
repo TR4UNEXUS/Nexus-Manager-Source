@@ -6,6 +6,9 @@
 #include "nexus/index_recovery.hpp"
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/manager.hpp"
+#include "nexus/package.hpp"
+#include "nexus/linked_game_folder.hpp"
+#include "nexus/package_playback.hpp"
 #include "nexus/safety.hpp"
 #include "nexus/homebrew.hpp"
 #include "nexus/library.hpp"
@@ -232,7 +235,12 @@ std::string DetectForwarder(Storage& s,const NcmContentInfo& info,const keys::Ke
     }
     return {};
 }
-Result AppMetas(u64 app, Storage& storage, std::vector<Meta>& metas) {
+struct MoveSourceCheck {
+    Storage& destination;
+    CopyReport& report;
+    ui::ProgressBox* progress;
+};
+Result AppMetas(u64 app, Storage& storage, std::vector<Meta>& metas, MoveSourceCheck* move_check=nullptr) {
     std::vector<ncm::ContentStorageRecord> records;
     R_TRY(ns::GetApplicationRecords(app,records));
     for(const auto& r:records) {
@@ -246,13 +254,34 @@ Result AppMetas(u64 app, Storage& storage, std::vector<Meta>& metas) {
         // A move includes every base/update/DLC record in this source storage.
         // Partial physical copies are not silently treated as complete games.
         size_t present{};
+        std::vector<const NcmContentInfo*> missing;
         for(const auto& info:m.infos) {
             bool has{};R_TRY(InspectContent(storage,info,has));
             if(has)++present;
+            else if(move_check)missing.push_back(&info);
         }
         if(!present)continue;
         nexus::Log("source-record-present",0,present);nexus::Log("source-record-expected",0,m.infos.size());
-        R_UNLESS(present==m.infos.size(),nexus::registration::SourceIncomplete);
+        if(present!=m.infos.size()){
+            if(move_check){
+                // The destination is already open. Only inspect the files missing
+                // from this record; a split installation is never authorized to move.
+                size_t found{},checked{};
+                for(const auto* info:missing){
+                    if(move_check->progress)R_TRY(move_check->progress->ShouldExitResult());
+                    bool has{};
+                    const auto rc=InspectContent(move_check->destination,*info,has);
+                    if(R_FAILED(rc)){nexus::Log("move-other-location-query",rc);break;}
+                    ++checked;
+                    if(has)++found;
+                }
+                nexus::Log("move-missing-found-on-destination",0,found);
+                nexus::Log("move-missing-checked-on-destination",0,checked);
+                move_check->report.DescribePartial(nexus::TargetName(storage.target),nexus::TargetName(move_check->destination.target),
+                    present,m.infos.size(),found,checked);
+            }
+            return nexus::registration::SourceIncomplete;
+        }
         metas.push_back(std::move(m));
     }
     R_UNLESS(!metas.empty(),nexus::registration::SourceNotFound);
@@ -310,11 +339,12 @@ Result VerifyPair(ui::ProgressBox* p, Target source, Storage& src, Storage& dst,
     R_SUCCEED();
 }
 class UsbSource final : public yati::source::Base {
-    nexus::Client client;
+    nexus::Client own_client;
+    nexus::Client& client;
     u64 generation{}, size{};
     std::string path;
 public:
-    UsbSource(u64 gen,const std::string& p):generation(gen),path(p) {
+    UsbSource(u64 gen,const std::string& p,nexus::Client* shared=nullptr):client(shared?*shared:own_client),generation(gen),path(p) {
         m_open_result = client.Check(gen);
         nexus::Info info{};
         if(R_SUCCEEDED(m_open_result)) m_open_result = client.Stat(gen,p,info);
@@ -403,6 +433,173 @@ Result ListFiles(bool usb,const std::string& path,std::vector<Item>& items,u64& 
     }
     std::ranges::sort(items,[](const Item& a,const Item& b){return a.directory!=b.directory?a.directory>b.directory:strcasecmp(a.name.c_str(),b.name.c_str())<0;});
     R_SUCCEED();
+}
+bool IsUsbPackageGameFolder(std::string_view folder) {
+    return nexus::linked_folder::GameFolder(folder);
+}
+
+namespace {
+bool HasPackageReaderOnSd() {
+    fs::FsNativeSd sd;
+    fs::File module;
+    s64 size{};
+    if (R_FAILED(sd.GetFsOpenResult()) ||
+        R_FAILED(sd.OpenFile("/bootloader/nexus-eject/ams-mitm.kip", FsOpenMode_Read, &module)) ||
+        R_FAILED(module.GetSize(&size)) || size < 256 || size > 8 * 1024 * 1024) return false;
+    Sha256Context hash;
+    sha256ContextCreate(&hash);
+    std::vector<u8> buffer(16 * 1024);
+    for (s64 offset = 0; offset < size;) {
+        const auto count = std::min<u64>(buffer.size(), size - offset);
+        u64 got{};
+        if (R_FAILED(module.Read(offset, buffer.data(), count, FsReadOption_None, &got)) || got != count) return false;
+        if (!offset && std::memcmp(buffer.data(), "KIP1", 4) != 0) return false;
+        sha256ContextUpdate(&hash, buffer.data(), count);
+        offset += count;
+    }
+    std::array<u8,32> digest{};
+    sha256ContextGetHash(&hash, digest.data());
+    std::array<char,67> receipt{};
+    fs::File sidecar;
+    u64 got{};
+    if (R_SUCCEEDED(sd.OpenFile("/bootloader/nexus-eject/package-reader.sha256", FsOpenMode_Read, &sidecar)) &&
+        R_FAILED(sidecar.Read(0, receipt.data(), receipt.size(), FsReadOption_None, &got))) got = 0;
+    return nexus::package_playback::RecognizedSdModule(HexId(digest.data(), digest.size()),
+        std::string_view(receipt.data(), got));
+}
+
+Result CheckLinkReader(nexus::Client& usb, u64 generation, std::string& detail) {
+    nexus::Status state{};
+    const Result rc = usb.Query(state);
+    nexus::Log("link-running-usb-capabilities", rc, state.reserved);
+    if (R_FAILED(rc)) {
+        detail = "Manager could not contact the running USB service. Restart through the Nexus CFW entry in Hekate and try again."_nx;
+        return rc;
+    }
+    using namespace nexus::package_playback;
+    switch (Check(state, generation)) {
+        case Support::Ready: return 0;
+        case Support::NoDrive:
+        case Support::DriveChanged:
+            detail = "The USB drive changed or is not ready. Reopen the USB browser and select the game folder again."_nx;
+            break;
+        case Support::ReaderMissing:
+        case Support::BlocksMissing:
+            if (HasPackageReaderOnSd()) {
+                detail = "The USB package reader is on this SD card, but the running firmware does not report it. Fully restart through Hekate and choose the Nexus CFW entry for your system."_nx;
+            } else {
+                detail = "The running USB service does not support game-folder linking. Apply the Nexus USB package-playback update to this SD card, then fully restart through its Hekate CFW entry."_nx;
+            }
+            break;
+    }
+    return nexus::Unavailable;
+}
+}
+
+Result LinkUsbPackageFolder(ui::ProgressBox* progress,u64 generation,const std::string& folder,std::string& detail,u64 expected_application,bool quick_link) {
+    detail.clear();
+    if(!IsUsbPackageGameFolder(folder)) {
+        detail="Open the folder for one game. Its base, updates and DLC can be in that folder or in Base, Updates and DLC subfolders."_nx;
+        return nexus::Invalid;
+    }
+    nexus::Client usb;
+    R_TRY(CheckLinkReader(usb, generation, detail));
+    std::vector<std::string> paths;
+    progress->NewTransfer("Finding game files"_nx);
+    const auto scanned=nexus::linked_folder::Collect<nexus::Entry>(folder,paths,nexus::Invalid,
+        [&](const auto& dir,auto& entries){return usb.List(generation,dir,entries);},
+        [&]()->Result{R_TRY(progress->ShouldExitResult());return usb.Check(generation);});
+    if(R_FAILED(scanned)) {
+        detail="The game folder could not be read completely. Check the USB connection and use a folder containing one game."_nx;
+        return scanned;
+    }
+    if(paths.empty()) {
+        detail="No complete NSP, NSZ, XCI or XCZ packages were found in this game folder or its Base, Updates and DLC subfolders."_nx;
+        return nexus::Invalid;
+    }
+    return LinkUsbPackages(progress,generation,paths,detail,expected_application,quick_link);
+}
+Result LinkUsbPackages(ui::ProgressBox* progress,u64 generation,const std::vector<std::string>& paths,std::string& detail,u64 expected_application,bool quick_link) {
+    detail.clear();
+    R_UNLESS(!paths.empty() && paths.size()<=nexus::linked_folder::MaxSourcePaths,nexus::Invalid);
+    std::set<std::string> destinations,compressed;
+    for(const auto& path:paths) {
+        auto resolved=nexus::linked_folder::LinkPath(path);
+        if(resolved!=path)compressed.insert(nexus::files::Fold(path));
+        destinations.insert(nexus::files::Fold(resolved));
+    }
+    const unsigned prepare_range=compressed.empty()?0:5500;
+    size_t prepared{};
+    R_UNLESS(destinations.size()<=nexus::batch::MaxPackages,nexus::Invalid);
+    nexus::Client usb;
+    R_TRY(CheckLinkReader(usb, generation, detail));
+    std::vector<std::unique_ptr<UsbSource>> readers;
+    std::vector<yati::LinkedPackageSource> packages;
+    bool used_converted=false;
+    std::set<std::string> selected;
+    for (const auto& path:paths) {
+        if(!nexus::VolumePathValid(path) || path.size()>255 || !nexus::package::Supported(path) || nexus::package::SplitPart(path)) {
+            detail="Choose complete game packages with USB paths of 255 bytes or fewer. Prepare split packages with Nexus Game Pack for Windows first."_nx;
+            return nexus::Invalid;
+        }
+        if(!selected.insert(nexus::files::Fold(path)).second)continue;
+        auto reader=std::make_unique<UsbSource>(generation,path,&usb);
+        R_TRY(reader->GetOpenResult());
+        R_UNLESS(reader->Size() && reader->Size()<=INT64_MAX,nexus::Invalid);
+        const auto resolved=nexus::linked_folder::LinkPath(path);
+        const auto kind=nexus::package::Classify(path);
+        if(kind==nexus::package::Kind::Nsz || kind==nexus::package::Kind::Xcz) {
+            ui::ProgressScope converting(progress,nexus::WorkPart(prepared,compressed.size(),prepare_range),
+                                         nexus::WorkPart(prepared+1,compressed.size(),prepare_range));
+            auto candidate=std::make_unique<UsbSource>(generation,resolved,&usb);
+            const auto present=candidate->GetOpenResult();
+            if(R_FAILED(present) && present!=MAKERESULT(2,1) && present!=MAKERESULT(140,205))return present;
+            yati::LinkedPackageSource existing{candidate.get(),resolved,candidate->Size()};
+            const auto rc=yati::PrepareGameFolderNsp(progress,usb,generation,{reader.get(),path,reader->Size()},
+                                                      resolved,R_SUCCEEDED(present)?&existing:nullptr,detail,quick_link);
+            if(R_FAILED(rc)) {
+                if(detail.empty())detail="Could not convert this package to NSP. The original was kept."_nx;
+                detail+="\n"+path;
+                return rc;
+            }
+            ++prepared;used_converted=true;
+            if(R_FAILED(present))candidate=std::make_unique<UsbSource>(generation,resolved,&usb);
+            R_TRY(candidate->GetOpenResult());
+            reader=std::move(candidate);
+        }
+        if(std::ranges::any_of(packages,[&](const auto& part){return nexus::package::EqualAscii(part.path,resolved);}))continue;
+        packages.push_back({reader.get(),resolved,reader->Size()});
+        readers.push_back(std::move(reader));
+    }
+    yati::InstallOutcome outcome{};
+    nexus::install::Diagnostic diagnostic{};
+    yati::ConfigOverride cfg{};
+    cfg.nexus_target=Target::Usb;
+    cfg.nexus_destination_generation=generation;
+    cfg.reuse_existing_usb_only=true;
+    cfg.linked_usb_package=packages.front().path;
+    cfg.linked_usb_package_size=packages.front().size;
+    cfg.quick_link=quick_link;
+    cfg.diagnostic=&diagnostic;
+    cfg.outcome=&outcome;
+    ui::ProgressScope linking(progress,prepare_range,10000);
+    nexus::Log(quick_link?"link-usb-quick-add":"link-usb-full-check",0,packages.size());
+    const auto rc=yati::LinkUsbPackageSet(progress,packages,cfg,expected_application);
+    if(R_SUCCEEDED(rc)) {
+        detail="Game parts linked: "_nx+std::to_string(outcome.installed_records)+". "_nx+
+            "Already linked, installed on other storage, or superseded: "_nx+std::to_string(outcome.skipped_records)+
+            ". Keep the linked files at their current USB paths. You can add another update or DLC later."_nx;
+        if(used_converted)detail+="\n"+std::string("The converted NSP stays in the game folder. Keep any originals used by older links."_nx);
+    } else {
+        detail=diagnostic.text;
+        if(detail.empty())detail="The selected game files could not be linked. Check the USB connection and retry."_nx;
+        if(outcome.installed_records)detail+="\nGame parts already added: "_nx+std::to_string(outcome.installed_records)+
+            ". Retry the selection to finish the remaining parts."_nx;
+    }
+    return rc;
+}
+Result LinkUsbPackage(ui::ProgressBox* progress,u64 generation,const std::string& path,std::string& detail) {
+    return LinkUsbPackages(progress,generation,{path},detail);
 }
 Result Install(ui::ProgressBox* p,bool usb,u64 generation,const std::string& path,Target target,u64 destination_generation,nexus::install::Diagnostic* diagnostic,yati::InstallOutcome* outcome,bool reuse_existing_usb_only) {
     nexus::Log("install-local-source",0,usb?1:0);
@@ -680,7 +877,8 @@ static Result CopyGameInSession(ui::ProgressBox* p,u64 app,Target source,Target 
     report.At("Opening the destination game list"_nx,"move-open-metadata");
     R_TRY(ncmOpenContentMetaDatabase(&dst.db,nexus::LogicalStorage(target)));
     report.At("Checking the complete original game"_nx,"move-source-records");
-    std::vector<Meta> metas;R_TRY(AppMetas(app,src,metas));
+    MoveSourceCheck source_check{dst,report,p};
+    std::vector<Meta> metas;R_TRY(AppMetas(app,src,metas,&source_check));
     std::map<std::string,NcmContentInfo> unique;
     // Refuse to overwrite conflicting metadata for the exact same key.
     for(const auto& m:metas) {
@@ -1155,14 +1353,20 @@ Result MetadataStage::Open(const std::string& common,fs::FsPath& native) {
     R_TRY(c.Query(status));R_UNLESS(status.Available(),nexus::Unavailable);
     R_TRY(c.Stat(status.generation,path,info));
     R_UNLESS(!info.directory && info.size>=0xC00 && info.size<=64*1024*1024,Invalid);
+    return OpenRange(info.size,[&](u64 offset,void* data,size_t count) -> Result {
+        u64 actual{};R_TRY(c.Read(status.generation,path,offset,data,count,actual));R_UNLESS(actual==count,Invalid);return 0;
+    },native);
+}
+Result MetadataStage::OpenRange(u64 size,const std::function<Result(u64,void*,size_t)>& read,fs::FsPath& native) {
+    R_UNLESS(!owned && size>=0xC00 && size<=64*1024*1024,Invalid);
     R_TRY(ncmOpenContentStorage(&cs,NcmStorageId_BuiltInUser));
     R_TRY(ncmContentStorageGeneratePlaceHolderId(&cs,&id));
     NcmContentId cid{};memcpy(&cid,&id,sizeof(cid));
-    R_TRY(ncmContentStorageCreatePlaceHolder(&cs,&cid,&id,info.size));owned=true;
+    R_TRY(ncmContentStorageCreatePlaceHolder(&cs,&cid,&id,size));owned=true;
     std::vector<u8> buffer(1024*1024);
-    for(u64 off=0;off<info.size;) {
-        const auto count=std::min<u64>(buffer.size(),info.size-off);u64 actual{};
-        R_TRY(c.Read(status.generation,path,off,buffer.data(),count,actual));R_UNLESS(actual==count,Invalid);
+    for(u64 off=0;off<size;) {
+        const auto count=std::min<u64>(buffer.size(),size-off);
+        R_TRY(read(off,buffer.data(),count));
         R_TRY(ncmContentStorageWritePlaceHolder(&cs,&id,off,buffer.data(),count));off+=count;
     }
     R_TRY(ncmContentStorageFlushPlaceHolder(&cs));

@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <nexus/nx_Client.hpp>
+#include "defines.hpp"
+#include "nexus/package_reference.hpp"
+#include "nexus/package_playback.hpp"
 #include "nexus/transfer_policy.hpp"
 #include "nexus/port_transfer_core.hpp"
 #include "nexus/file_manager_core.hpp"
+#include "nexus/prepared_usb_path.hpp"
 #include <nexus/startup_trace.hpp>
 #include <nexus/vsd_policy.hpp>
 #include <nexus/bootstrap.h>
@@ -15,6 +19,7 @@
 #include <sys/stat.h>
 
 namespace nexus {
+static_assert(offsetof(Status, reserved) == 3 && offsetof(Status, generation) == 8);
 namespace {
 Result OpenNativeSd(NcmContentStorage &s) {
     return serviceDispatch(ncmGetServiceSession(), 65030, .out_num_objects = 1, .out_objects = &s.s);
@@ -269,6 +274,49 @@ Result Client::CreateDirectory(u64 generation,const std::string& path) {
         .buffer_attrs={SfBufferAttr_HipcMapAlias|SfBufferAttr_In},
         .buffers={{path.c_str(),path.size()+1}});
 }
+Result Client::PreviewPackage(u64 generation,const package_reference::Descriptor& descriptor,u64 offset,void* data,size_t size) {
+    R_UNLESS(serviceIsActive(&service) && generation && data && size && size<=1024*1024 && size<=UINT64_MAX-offset,Invalid);
+    Io in{offset,generation};u64 actual{};
+    R_TRY(serviceDispatchInOut(&service,92,in,actual,
+        .buffer_attrs={SfBufferAttr_HipcMapAlias|SfBufferAttr_In,SfBufferAttr_HipcMapAlias|SfBufferAttr_Out},
+        .buffers={{descriptor.data(),descriptor.size()},{data,size}}));
+    R_UNLESS(actual==size,Invalid);return 0;
+}
+Result Client::CreatePackageReference(u64 generation,const std::string& path,const NcmContentId& id,
+    const std::string& package,u64 package_size,u64 offset,u64 size,package_reference::Encoding encoding) {
+    Status status{};R_TRY(Query(status));
+    R_UNLESS(package_playback::Check(status,generation,encoding==package_reference::Encoding::Indexed)
+             ==package_playback::Support::Ready,Unavailable);
+    R_UNLESS(encoding!=package_reference::Encoding::Sidecar || (status.reserved&package_reference::SidecarCapability),Unavailable);
+    package_reference::Descriptor bytes{};
+    R_UNLESS(RegisteredFilePath(path) && package_reference::Encode(package,package_size,offset,size,&id,encoding,bytes),Invalid);
+    R_TRY(CheckUsbMutationAllowed());
+    const std::string shard=path.substr(0,path.find_last_of('/'));
+    for(const auto& directory:{std::string("/registered"),shard}) {
+        Info info{};auto rc=Stat(generation,directory,info);
+        if(rc==MAKERESULT(140,205) || rc==MAKERESULT(2,1)) {
+            // Another installer may have created the same shard concurrently.
+            const auto created=CreateDirectory(generation,directory);
+            rc=Stat(generation,directory,info);
+            if(R_FAILED(rc) && R_FAILED(created))return created;
+        }
+        R_TRY(rc);R_UNLESS(info.directory,Invalid);
+    }
+    u64 nonce{};randomGet(&nonce,sizeof(nonce));
+    char temp_name[40];snprintf(temp_name,sizeof(temp_name),"/.nexus-link-%016llx.tmp",static_cast<unsigned long long>(nonce));
+    const auto temp=shard+temp_name;
+    R_TRY(CreateFile(generation,temp,bytes.size()));
+    bool owned=true;
+    ON_SCOPE_EXIT(if(owned && R_SUCCEEDED(Check(generation))) {
+        serviceDispatchIn(&service,12,generation,.buffer_attrs={SfBufferAttr_HipcMapAlias|SfBufferAttr_In},
+            .buffers={{temp.c_str(),temp.size()+1}});
+    });
+    R_TRY(Write(generation,temp,0,bytes.data(),bytes.size()));R_TRY(Flush(generation));
+    std::array<u8,512> check{};u64 actual{};
+    R_TRY(Read(generation,temp,0,check.data(),check.size(),actual));R_UNLESS(actual==check.size() && check==bytes,Invalid);
+    // FAT rename fails if the final file already exists. Do not replace an unowned content file.
+    R_TRY(RenameNew(generation,temp,path));owned=false;return Flush(generation);
+}
 Result Client::DeleteDumpTemporary(u64 generation,const std::string& path) {
     constexpr std::string_view root="/dumps/NSP/";
     if(!VolumePathValid(path) || !path.starts_with(root))return Invalid;
@@ -277,6 +325,19 @@ Result Client::DeleteDumpTemporary(u64 generation,const std::string& path) {
     if(leaf.size()<=12 || !leaf.ends_with(".nsp.partial") || leaf.find('/')!=leaf.npos)return Invalid;
     auto rc=CheckUsbMutationAllowed();if(R_FAILED(rc))return rc;
     rc=Check(generation);if(R_FAILED(rc))return rc;
+    return serviceDispatchIn(&service,12,generation,
+        .buffer_attrs={SfBufferAttr_HipcMapAlias|SfBufferAttr_In},
+        .buffers={{path.c_str(),path.size()+1}});
+}
+Result Client::DeletePreparedTemporary(u64 generation,const std::string& path) {
+    std::string_view id;
+    std::uint64_t pid{};
+    R_UNLESS(prepared_paths::Parse(path,id,pid),Invalid);
+    R_TRY(CheckUsbMutationAllowed());
+    R_TRY(Check(generation));
+    Info info{};
+    R_TRY(Stat(generation,path,info));
+    R_UNLESS(!info.directory,Invalid);
     return serviceDispatchIn(&service,12,generation,
         .buffer_attrs={SfBufferAttr_HipcMapAlias|SfBufferAttr_In},
         .buffers={{path.c_str(),path.size()+1}});

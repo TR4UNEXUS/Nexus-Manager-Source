@@ -35,7 +35,7 @@ option(ENABLE_DEVOPTAB_WEBDAV "" OFF)
 # it also adds 230k to binary size, and i don't think anyone will use it.
 option(ENABLE_DEVOPTAB_SFTP "" OFF)
 
-set(sphaira_VERSION 0.2.41)
+set(sphaira_VERSION 0.2.55)
 
 project(sphaira
     VERSION ${sphaira_VERSION}
@@ -87,6 +87,9 @@ add_executable(sphaira
     source/nexus/release.cpp
     source/nexus/nx_Client.cpp
     source/nexus/diagnostics.cpp
+    source/nexus/prepared_usb_member.cpp
+    source/nexus/index_workspace.cpp
+    source/nexus/game_index_sequences.cpp
     source/nexus/repair_catalog.cpp
     source/nexus/problem_reports.cpp
     source/ui/menus/repair_assistant_menu.cpp
@@ -106,6 +109,7 @@ add_executable(sphaira
     source/nexus/usb_import.cpp
     source/nexus/usb_import_scan.cpp
     source/nexus/usb_library_startup.cpp
+    source/nexus/pc_direct_play.cpp
     source/nexus/usb_ticket_store.cpp
     source/nexus/usb_ticket_prepare.cpp
     source/ui/menus/usb_import_menu.cpp

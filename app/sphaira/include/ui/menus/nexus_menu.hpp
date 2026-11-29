@@ -10,6 +10,7 @@
 #include <map>
 #include <set>
 #include <atomic>
+namespace sphaira::ui {class Sidebar;}
 namespace sphaira::ui::menu::nexusmenu {
 struct Menu final : MenuBase {
     explicit Menu(u32 flags=MenuFlag_None);
@@ -22,6 +23,9 @@ private:
     Page page=Page::Home;
     size_t selected{};
     bool usb_source{};
+    bool direct_nsp{};
+    u64 package_game_id{};
+    std::string package_game_name;
     u64 generation{};
     std::string path="/";
     std::vector<nexusapp::Item> files;
@@ -34,6 +38,9 @@ private:
     void ToggleGame();
     void DeleteSelectedGames();
     void ChooseInstallMode(nexus::Target,const std::vector<nexus::batch::Entry>&);
+    void AddPackageLinkAction(Sidebar&,const std::vector<nexus::batch::Entry>&);
+    bool CanLinkFolder() const;
+    void ConfirmPackageLinks(const std::vector<nexus::batch::Entry>&,std::string folder={});
     std::vector<nexusapp::CleanupItem> cleanup_items;
     std::string cleanup_detail;
     nexus::Target cleanup_target{nexus::Target::Sd};
@@ -76,8 +83,11 @@ private:
     void QueueIcon(const nexusapp::Game&);
     void Activate();
     void Back();
-    void Refresh();
-    void ChooseSource(bool usb);
+    void Refresh(bool prefer_games_folder=false);
+    void OpenDirectNsp();
+    void OpenInstallSources();
+    void ChooseSource(bool usb,u64 application_id=0,std::string game_name={},bool direct=false);
+    void LeavePackageBrowser();
     void ChooseInstall(const nexusapp::Item&);
     void LaunchHomebrew(const nexusapp::Item&,u64 gen);
     void HomebrewActions(const nexusapp::Item&,u64 gen,bool usb=true);

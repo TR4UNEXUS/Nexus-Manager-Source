@@ -2,17 +2,11 @@
 
 Nexus Manager is the Switch app for managing games across SD and USB storage. It provides game installation and moves, USB library import and repair, a file manager, network installation over SMB/NFS, and app updates.
 
-This repository contains the 0.2.41 application source, assets, dependencies, build scripts and tests. The Switch app checks for NSP and NRO updates on the [Nexus Manager release feed](https://github.com/TechRepairs4U/Nexus-Manager/releases/latest).
+This repository contains the 0.2.55 application source, assets, dependencies, build scripts and tests. The Switch app checks for NSP and NRO updates on the [Nexus Manager release feed](https://github.com/TechRepairs4U/Nexus-Manager/releases/latest).
 
-## Changes in 0.2.41
+## Changes in 0.2.55
 
-Existing 0.2.40 installations can now pick up the PC import fix through the built-in updater. Open Manager with the Switch connected to the internet and accept the prompt.
-
-## Changes in 0.2.40
-
-Switch Manager picks up changes prepared by Nexus Manager for PC, including new USB games, game removals and replacements after compression. You can also run the import from Installed games. The app recognises the NX1 pack and edition, offers HATS updates, and includes SaltyNX compatibility guidance.
-
-PC sync reopens the USB drive and checks its identity before applying a change detected at startup. The updater and diagnostic log use the same version number as the installed app.
+Import games prepared in Nexus Manager for PC 0.1.20 at startup, or choose **Install Games → Import from PC**. On NX2, Direct NSP Link can add game folders to HOME and the USB driver supports filenames containing accents and symbols. The HATS installer is a separate Switch app.
 
 Help building, testing and improving Nexus is welcome. Private report service settings are configured separately for deployment.
 

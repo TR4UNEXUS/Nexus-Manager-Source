@@ -13,12 +13,6 @@
 #include <vector>
 using Result=unsigned;using u32=unsigned;using curl_off_t=long long;
 constexpr const char* operator""_nx(const char* text,size_t){return text;}
-namespace nexus::hats {
-struct Release {};
-constexpr char Api[]="https://api.github.com/repos/TR4UNEXUS/Nexus-USB-HATS/releases?per_page=20";
-inline std::string Installed(){return "NX1";}
-inline void Parse(std::string_view,std::string_view,Release&){}
-}
 #define R_TRY(expr) do{const auto fixture_result=(expr);if(fixture_result)return fixture_result;}while(false)
 #define R_UNLESS(expr,rc) do{if(!(expr))return (rc);}while(false)
 #define R_SUCCEED() return 0
@@ -108,10 +102,11 @@ std::string Feed(){
         "\",\"browser_download_url\":\""+nexus::updates::Repository+"/releases/download/"+tag+"/"+asset+"\"}]}]";
 }
 CURLcode curl_easy_perform(CURL* h){
-    if(h->url==nexus::hats::Api){char body[]="[]";return h->write(body,1,2,h->body)==2?CURLE_OK:CURLE_FAILED;}
     assert(h->peer==1&&h->host==2&&h->protocol==CURLPROTO_HTTPS&&!h->follow&&h->signal==1);
     assert(h->ca=="romfs:/certs/cacert.pem"&&h->connect>0&&h->connect<=3000&&h->timeout>0&&h->timeout<=8000);
     assert(mock::sockets&&mock::curl&&mock::romfs);const auto call=++mock::requests;
+    if(call==1)assert(h->url==nexus::updates::ReleaseApi);
+    else assert(call==2 && mock::scenario=="redirect" && h->url=="https://objects.githubusercontent.com/asset");
     mock::timeouts.push_back(h->timeout);mock::performing=true;ON_SCOPE_EXIT(mock::performing=false);
     if(mock::scenario=="cancel"){
         while(!h->progress(h->request,0,0,0,0))std::this_thread::sleep_for(std::chrono::milliseconds(2));return CURLE_FAILED;

@@ -52,7 +52,7 @@ inline std::string ManagerLines(std::string_view input){
         const bool keep=event=="install-content-program-id"||event.starts_with("install-package-title-")||
             event=="install-package-format"||event=="install-source-bytes"||event=="install-local-source"||
             event=="install-network-source"||event=="install-ftp-stream"||event=="install-destination"||
-            event=="move-begin-M4"||event=="move-route-M4";
+            event=="move-begin-M4"||event=="move-route-M4"||event.starts_with("import-failed-");
         if(event=="operation-begin")context.clear();
         const Row row{sequence++,line};
         if(keep){context.push_back(row);if(context.size()>16)context.erase(context.begin());}

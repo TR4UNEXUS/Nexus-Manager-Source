@@ -317,7 +317,7 @@ Result DecryptHeader(const void* in, const keys::Keys& keys, Header& out);
 
 Result DecryptKeak(const keys::Keys& keys, Header& header);
 Result EncryptKeak(const keys::Keys& keys, Header& header, u8 key_generation);
-Result VerifyFixedKey(const Header& header);
+Result VerifyFixedKey(const Header& header,bool allow_converted=true);
 
 // helpers that parse an nca.
 Result ParseCnmt(const fs::FsPath& path, u64 program_id, ncm::PackagedContentMeta& header, std::vector<u8>& extended_header, std::vector<NcmPackagedContentInfo>& infos, std::vector<u8>* metadata_tail = nullptr);
