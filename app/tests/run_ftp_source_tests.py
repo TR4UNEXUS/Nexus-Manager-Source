@@ -7,6 +7,7 @@ stream_cpp=strip((root/'sphaira/source/yati/source/stream.cpp').read_text())
 adapter=(root/'sphaira/source/nexus/transfer_install.cpp').read_text();a=adapter.index('class FtpSource final:');b=adapter.index('\nResult InstallStream(',a)
 fixture=r"""
 #include "nexus/ftp_stream.hpp"
+#include "nexus/localize.hpp"
 #include <atomic>
 #include <cassert>
 #include <future>

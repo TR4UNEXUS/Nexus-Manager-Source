@@ -1,5 +1,6 @@
 #include "nexus/pc_direct_play.hpp"
 #include "nexus/direct_play_request.hpp"
+#include "nexus/linked_game_folder.hpp"
 #include "nexus/manager.hpp"
 #include "nexus/usb_import.hpp"
 #include "nexus/routing_backup.hpp"
@@ -9,6 +10,9 @@
 #include <sys/stat.h>
 #include <cerrno>
 #include <cstdio>
+#include <dirent.h>
+#include <unistd.h>
+#include "defines.hpp"
 #include <cstring>
 
 namespace sphaira::nexusapp {
@@ -26,7 +30,7 @@ bool Acknowledged(const PcDirectPlay& item) {
     return size==32 && item.revision==std::string_view(revision,32);
 }
 }
-Result ListPcDirectPlay(u64 generation,std::vector<PcDirectPlay>& out,const std::atomic_bool* cancel) {
+Result ListPcDirectPlay(u64 generation,std::vector<PcDirectPlay>& out,const std::atomic_bool* cancel,bool acknowledged) {
     out.clear();nexus::Client usb;R_TRY(usb.Check(generation));
     std::vector<nexus::Entry> entries;
     auto rc=usb.List(generation,Folder,entries);if(Missing(rc))return 0;R_TRY(rc);
@@ -53,9 +57,40 @@ Result ListPcDirectPlay(u64 generation,std::vector<PcDirectPlay>& out,const std:
             if(got==sizeof(head) && nexus::directplay::Header({head,sizeof(head)},family))
                 item.revision.assign(head+23,32);
         }
-        if(!Acknowledged(item))out.push_back(std::move(item));
+        if(Acknowledged(item)==acknowledged)out.push_back(std::move(item));
     }
     return usb.Check(generation);
+}
+namespace {
+std::string OwnedDir(u64 family){char s[48];snprintf(s,sizeof(s),"/switch/nexusmanager/linked/%016llx",static_cast<unsigned long long>(family));return s;}
+}
+Result RememberLinkedSource(u64 family,const std::string& path){
+    if(!nexus::directplay::SafePath(path))return 0;
+    auto dir=OwnedDir(family);R_TRY(fs::FsNativeSd().CreateDirectoryRecursively(dir));
+    u8 hash[32];sha256CalculateHash(hash,path.data(),path.size());std::string file="sdmc:"+dir+"/";
+    char hex[3];for(auto b:hash){snprintf(hex,sizeof(hex),"%02x",b);file+=hex;}
+    auto* f=fopen(file.c_str(),"wb");R_UNLESS(f,nexus::Unavailable);
+    const bool saved=fwrite(path.data(),1,path.size(),f)==path.size()&&fflush(f)==0&&fsync(fileno(f))==0;
+    const auto closed=fclose(f);R_UNLESS(saved&&!closed,nexus::Unavailable);return 0;
+}
+Result LinkedSourcePaths(u64 gen,u64 family,std::set<std::string>& paths){
+    paths.clear();auto dir="sdmc:"+OwnedDir(family);DIR* d=opendir(dir.c_str());
+    if(d){ON_SCOPE_EXIT(closedir(d));while(auto* e=readdir(d)){
+        const std::string leaf=e->d_name;if(leaf.size()!=64||!nexus::directplay::Hex(leaf))continue;
+        char buf[256];auto* f=fopen((dir+"/"+leaf).c_str(),"rb");R_UNLESS(f,nexus::Unavailable);
+        auto n=fread(buf,1,sizeof(buf),f);const bool ok=!ferror(f);fclose(f);if(!ok||!n||n>=sizeof(buf))continue;
+        std::string path(buf,n);if(nexus::directplay::SafePath(path))paths.insert(path);
+        R_UNLESS(paths.size()<=1024,nexus::Invalid);
+    }}else if(errno!=ENOENT)return nexus::Unavailable;
+    std::vector<PcDirectPlay> synced;R_TRY(ListPcDirectPlay(gen,synced,nullptr,true));nexus::Client usb;
+    for(const auto& item:synced)if(item.family==family){
+        nexus::Info info{};const auto file=RequestPath(item);R_TRY(usb.Stat(gen,file,info));
+        R_UNLESS(!info.directory&&info.size<=nexus::directplay::MaxBytes,nexus::Invalid);
+        std::string bytes(info.size,'\0');u64 got{};R_TRY(usb.Read(gen,file,0,bytes.data(),bytes.size(),got));
+        nexus::directplay::Request req;R_UNLESS(got==bytes.size()&&bytes.compare(23,32,item.revision)==0&&nexus::directplay::Parse(bytes,item.name.substr(0,16),req),nexus::Invalid);
+        for(const auto& part:req.files)paths.insert(nexus::linked_folder::LinkPath(part.path));
+    }
+    return 0;
 }
 Result ImportPcDirectPlay(ui::ProgressBox* progress,const PcDirectPlay& item,std::string& detail) {
     detail="The PC import record could not be read. Choose Copy to USB again for this game."_nx;

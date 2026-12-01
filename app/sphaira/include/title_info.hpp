@@ -79,7 +79,7 @@ Result GetControlPathFromStatus(const NsApplicationContentMetaStatus& status, u6
 
 auto GetEnglishTitleName(u64 app_id) -> std::string;
 // Best-effort, cache-only label: never open unverified USB content for reporting.
-auto GetCachedTitleName(u64 app_id) -> std::string;
+auto GetCachedTitleName(u64 app_id, std::vector<u8>* icon = nullptr) -> std::string;
 
 auto MakeExportTitleName(std::string_view current_name, std::string_view english_name, bool fix_name) -> std::string;
 

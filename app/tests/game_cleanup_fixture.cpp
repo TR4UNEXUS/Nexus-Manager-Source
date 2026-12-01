@@ -1,7 +1,11 @@
 // Host adapters. The plan, scan and mutation functions below are extracted
 // unchanged from production. No console filesystem or network is accessed.
 #include "nexus/game_cleanup_core.hpp"
+#include "nexus/file_manager_core.hpp"
+#include "nexus/direct_play_request.hpp"
 #include "nexus/task_progress.hpp"
+#include "nexus/lifecycle.hpp"
+#include <thread>
 #include "nexus/nx_Policy.hpp"
 #include "nexus/safety.hpp"
 #include "nexus/usb_import_diagnostic.hpp"
@@ -44,12 +48,19 @@ namespace sphaira::fs {struct FsNativeSd{Result CreateDirectoryRecursively(const
 namespace nexus::diagnostics {struct Operation{explicit Operation(const char*){}};}
 namespace nexus::reports {inline void QueueFailure(const char*,Result){}}
 namespace nexus {
-constexpr Result Invalid=::Invalid,Unavailable=102;
+constexpr Result Invalid=::Invalid,Unavailable=0x1359;
+namespace transfer {
+enum class Mode {Off,Cable,Ftp,PairedWifi};
+std::atomic<Mode> mode{Mode::Off};
+thread_local bool pairedRemovalWorker{};
+std::atomic<u64> pairedUsbGeneration{};
+// LIBRARY_ACCESS_PRODUCTION
+}
 int LogicalStorage(Target t){return t==Target::Internal?4:5;}
 void Log(const char*,Result,u64=0){}
 Result CheckUsbMutationAllowed();
 struct Info{bool directory{};u64 size{};};
-struct Client {bool connected{};Result Check(u64);Result Stat(u64,const std::string&,Info&);Result DeleteRegistered(u64,const std::string&,u64);};
+struct Client {bool connected{};Result Check(u64);Result Stat(u64,const std::string&,Info&);Result DeleteRegistered(u64,const std::string&,u64);Result DeleteFileManagerEntry(u64,const std::string&,u64,bool,const std::string&);};
 }
 namespace sphaira::nexusapp {
 namespace core=nexus::cleanup;using Id=core::Id;using Digest=std::array<u8,32>;using nexus::Target;
@@ -76,6 +87,9 @@ struct UsbImportScan {
 };
 // STATE_PRODUCTION
 static Inventory live;
+static std::map<std::string,std::set<Id>> archives;
+Result LinkedSourcePaths(u64 g,u64,std::set<std::string>& paths){if(g!=live.generation)return Invalid;for(const auto& [path,ids]:archives)paths.insert(path);return 0;}
+Result InspectRemovalPackage(u64 g,const std::string& path,ReviewedPackage& pkg,std::set<Id>& ids){if(g!=live.generation||!archives.contains(path))return Invalid;pkg={path,1234,{}};ids=archives.at(path);return 0;}
 static std::vector<ncm::ContentStorageRecord> home;
 static std::set<u64> keep;
 static unsigned deletes{},route_calls{},db_removes{},home_changes{},snapshots{};
@@ -89,10 +103,15 @@ Result PreviewTicketRemoval(ui::ProgressBox*,const CleanupItem&,GameRemovalPlan&
 Result ApplyTicketRemoval(ui::ProgressBox*,const GameRemovalPlan&,GameRemovalReport&){return Invalid;}
 static constexpr u64 app=0x0100123400000000,other=0x0100123500000000;
 Id I(u8 n){Id i{};i[0]=n;return i;}
-Result ReadInventory(ui::ProgressBox* p,Target target,Inventory& out,bool placeholders=true){if(placeholders)R_TRY(placeholder_error);R_TRY(p->ShouldExitResult());R_TRY(inventory_error);assert(target==live.target);out=live;++snapshots;
+struct Session {
+    ui::ProgressBox* progress;NcmContentStorage storage;NcmContentMetaDatabase db;u64 generation{};
+    Target target{};const std::atomic_bool* cancel{};
+    explicit Session(ui::ProgressBox* p):progress(p){}
+    Result Open(Target t,bool placeholders=true){if(placeholders)R_TRY(placeholder_error);target=storage.target=t;generation=live.generation;return Check();}
+    // STORAGE_CHECK_PRODUCTION
+};
+Result ReadInventory(ui::ProgressBox* p,Target target,Inventory& out,bool placeholders=true){Session session(p);R_TRY(session.Open(target,placeholders));R_TRY(inventory_error);assert(target==live.target);out=live;++snapshots;
     if(change_stamp)++out.stamp[0];if(change_generation)++out.generation;return 0;}
-struct Session {ui::ProgressBox* p;NcmContentStorage storage;NcmContentMetaDatabase db;u64 generation{};
-    explicit Session(ui::ProgressBox* x):p(x){}Result Open(Target t,bool placeholders=true){if(placeholders)R_TRY(placeholder_error);storage.target=t;generation=live.generation;return 0;}Result Check(){return p->ShouldExitResult();}};
 Result RemovedFileAbsent(Session&,const File& f){R_TRY(absence_error);return live.files.contains(Identity(f.id))?Invalid:0;}
 Result FileMatches(Session& s,const File& f){R_TRY(s.Check());R_TRY(preflight_error);const auto it=live.files.find(Identity(f.id));R_UNLESS(it!=live.files.end()&&it->second.size==f.size,Invalid);return 0;}
 Result KeepSharedRecord(ui::ProgressBox*,Target,const Record& r,bool& result){result=keep.contains(r.key.id);return 0;}
@@ -106,7 +125,7 @@ Result Delete(const NcmContentId& id){++deletes;if(fail_delete&&deletes==fail_de
 FILE* OpenLog(const char* path,const char* mode){assert((std::string(path)=="sdmc:/switch/nexusmanager/cleanup-last.log"||std::string(path)=="sdmc:/switch/nexusmanager/cleanup-all-last.log")&&std::string(mode)=="wb");return tmpfile();}
 void Reset(Target target=Target::Sd){
     missing_tickets.clear();ticket_error=absence_error=placeholder_error=0;
-    live={};home.clear();keep.clear();deletes=route_calls=db_removes=home_changes=snapshots=0;inventory_error=preflight_error=route_error=gate_error=home_error=0;fail_delete=0;change_stamp=change_generation=false;
+    archives.clear();live={};home.clear();keep.clear();deletes=route_calls=db_removes=home_changes=snapshots=0;inventory_error=preflight_error=route_error=gate_error=home_error=0;fail_delete=0;change_stamp=change_generation=false;
     live.target=target;live.generation=target==Target::Usb?7:0;live.home={app,other};
     for(u8 id=1;id<=5;++id)live.files.emplace(I(id),File{Content(I(id)),u64(id)*100,"/registered/"+std::to_string(id)});
     for(u8 id=1;id<=3;++id){Record r;r.application=app;r.key={app+id,1,u8(0x7f+id),0};r.ids={I(id),I(4)};live.records.push_back(r);home.push_back({r.key,u8(nexus::LogicalStorage(target))});live.references.push_back({app,r.ids});}
@@ -129,8 +148,14 @@ Result nexus::CheckUsbMutationAllowed(){return sphaira::nexusapp::gate_error;}
 Result nexus::Client::Check(u64 g){connected=g!=0&&g==sphaira::nexusapp::live.generation;return connected?0:Invalid;}
 Result nexus::Client::Stat(u64 g,const std::string& path,nexus::Info& info){using namespace sphaira::nexusapp;
     if(g!=live.generation)return Invalid;
+    if(archives.contains(path)){info={false,1234};return 0;}
     for(const auto& [id,f]:live.files)if(f.path==path){info={false,f.size};return 0;}
     return MAKERESULT(140,205);
+}
+Result nexus::Client::DeleteFileManagerEntry(u64 gen,const std::string& path,u64 size,bool directory,const std::string& root){
+    using namespace sphaira::nexusapp;
+    if(gen!=live.generation||root!=path||directory||size!=1234||!archives.erase(path))return Invalid;
+    return 0;
 }
 Result nexus::Client::DeleteRegistered(u64 generation,const std::string& path,u64 size){using namespace sphaira::nexusapp;assert(live.target==Target::Usb&&generation==live.generation);
     for(const auto& [id,f]:live.files)if(f.path==path){assert(f.size==size);return Delete(f.id);}return Invalid;}
@@ -174,13 +199,63 @@ Result ImportUsbLibrary(ui::ProgressBox*,const UsbImportScan& scan,UsbImportResu
     }
     return 0;
 }
-Result RemovePcTickets(ui::ProgressBox*,nexus::Client&,const PcRemoval&,const std::set<u64>&,const Digest&){return 0;}
+Result ValidatePcTicketReceipt(nexus::Client&,const PcRemoval&,const std::set<u64>&){return 0;}
 Result ReadPcReceipt(nexus::Client& client,const PcRemoval&,nexus::pc::Receipt& r,Digest& digest,nexus::pc::Receipt* fresh=nullptr){R_UNLESS(client.connected,Invalid);if(fresh)*fresh=pc_fresh;r=pc_receipt;digest={};return 0;}
 Result ReadUsbRoutingContent(std::set<Id>& out){out=pc_routes;return 0;}
+Result RemoveUnusedGameTickets(ui::ProgressBox*,Session&,u64,const std::set<u64>&,GameRemovalReport&){return 0;}
 // FUNCTIONS_PRODUCTION
 #undef fopen
 }
+namespace sphaira::nexusapp::exchange {
+bool reserved{};
+Result refresh_error{};
+bool PairedRemovalBusy(){return reserved;}
+Result PrepareConnection(ui::ProgressBox* p,u64 gen,const std::string&){
+    assert(gen==nexus::transfer::pairedUsbGeneration);
+    Inventory refreshed;R_TRY(ReadInventory(p,live.target,refreshed,false));
+    std::thread other([]{assert(!nexus::transfer::LibraryStorageAvailable());});other.join();
+    return refresh_error;
+}
+}
+namespace nexus::transfer {
+// PAIRED_WORKER_PRODUCTION
+}
 int main(){using namespace sphaira::nexusapp;sphaira::ui::ProgressBox p;
+    {
+        using namespace nexus::transfer;
+        std::string status;
+        for(auto target:{Target::Sd,Target::Internal,Target::Usb}){
+            Reset(target);pairedUsbGeneration=7;mode=Mode::PairedWifi;
+            assert(RunPairedGameRemoval(&p,Item(),status)==nexus::Unavailable&&deletes==0);
+            exchange::reserved=true;GameRemovalPlan local;
+            assert(PreviewGameRemoval(&p,Item(),local)==0x1359&&deletes==0);
+            assert(!RunPairedGameRemoval(&p,Item(),status)&&status=="DONE"&&deletes==3);
+            assert(home.empty()&&db_removes==3&&live.files.contains(I(4))&&live.files.contains(I(5)));
+            assert(!LibraryStorageAvailable());exchange::reserved=false;
+        }
+        Reset();exchange::reserved=true;
+        for(auto blocked:{Mode::Ftp,Mode::Cable,Mode::Off}){
+            mode=blocked;assert(RunPairedGameRemoval(&p,Item(),status)==nexus::Unavailable&&!deletes);
+        }
+        mode=Mode::PairedWifi;nexus::lifecycle::SetForeground(false);
+        assert(RunPairedGameRemoval(&p,Item(),status)==nexus::Unavailable&&!deletes);
+        nexus::lifecycle::SetForeground(true);inventory_error=Fault;
+        assert(RunPairedGameRemoval(&p,Item(),status)==Fault&&status=="FAILED 00000064"&&!deletes);
+        Reset();fail_delete=2;
+        assert(RunPairedGameRemoval(&p,Item(),status)==Fault&&status=="STOPPED 00000064"&&deletes==2);
+        Reset();exchange::refresh_error=Fault;
+        assert(!RunPairedGameRemoval(&p,Item(),status)&&status=="DONE-RECONNECT"&&deletes==3);
+        exchange::refresh_error=0;exchange::reserved=false;mode=Mode::Off;
+        std::cout<<"Paired worker: SD/internal/USB deletion, live refresh, exclusive access, foreground and failure receipts passed\n";
+    }
+    {
+        Reset(Target::Usb);
+        archives={{"/Games/One/owned.nsp",{I(1),I(2)}},{"/Games/One/shared.xci",{I(1),I(4)}},{"/Games/One/foreign.nsp",{I(5)}}};
+        auto item=Item();item.include_game_packages=true;GameRemovalPlan plan;GameRemovalReport report;
+        assert(!PreviewGameRemoval(&p,item,plan)&&plan.packages.size()==1&&plan.packages[0].path.ends_with("owned.nsp"));
+        archives["/Games/One/owned.nsp"].insert(I(4));assert(ApplyGameRemoval(&p,plan,report)&&!deletes);
+        archives["/Games/One/owned.nsp"].erase(I(4));assert(!ApplyGameRemoval(&p,plan,report)&&archives.size()==2&&deletes==3);
+    }
     const auto prepare_pc=[&]{
         Reset(Target::Usb);pc_fresh={};pc_receipt={};pc_receipt.game=app;pc_routes.clear();
         for(size_t n=0;n<live.records.size();++n){

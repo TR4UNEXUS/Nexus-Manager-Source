@@ -11,6 +11,7 @@ foreach(folder certs theme i18n fonts)
 endforeach()
 file(MAKE_DIRECTORY "${DEST}/nexus")
 file(COPY "${SOURCE_DIR}/assets/romfs/nexus/repair-catalog.nxrc"
+          "${SOURCE_DIR}/assets/romfs/nexus/title-catalogue.json"
      DESTINATION "${DEST}/nexus")
 file(COPY "${SOURCE_DIR}/assets/romfs/themes/base_black_theme.ini"
           "${SOURCE_DIR}/assets/romfs/themes/usb_loader_theme.ini"

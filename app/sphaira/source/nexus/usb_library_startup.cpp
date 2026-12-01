@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/usb_library_startup.hpp"
+#include "nexus/library_exchange.hpp"
 #include "nexus/usb_import.hpp"
 #include "nexus/pc_direct_play.hpp"
 #include "nexus/game_cleanup.hpp"
@@ -58,8 +59,10 @@ void DetectPcInstalls(void*) {
         // multiple titles, no ticket or no display-name hint. A newly discovered
         // drive is scanned read-only; only the foreground import writes records.
         nexus::Info session{};
-        if (R_FAILED(usb.Stat(status.generation,"/nexus/pc-import/v1/session.lock",session))
-            || session.directory || session.size || Stopped()) return {};
+        const auto session_rc=usb.Stat(status.generation,"/nexus/pc-import/v1/session.lock",session);
+        const bool pc_drive=R_SUCCEEDED(session_rc)&&!session.directory&&!session.size;
+        if(!pc_drive&&session_rc!=MAKERESULT(140,205)&&session_rc!=MAKERESULT(2,1))return {};
+        if(Stopped())return {};
         nexus::Info partial{};
         auto absent=[&](const char* path){
             auto rc=usb.Stat(status.generation,path,partial);
@@ -71,13 +74,13 @@ void DetectPcInstalls(void*) {
         bool pending{}, needs_backup{};
         if (R_FAILED(UsbImportPending(pending)) || pending || Stopped()) return {};
         if (R_FAILED(MissingRoutingWithConsoleBackup(needs_backup)) || needs_backup || Stopped()) return {};
-        if(!detection.checked_removals){
+        if(pc_drive&&!detection.checked_removals){
             auto removed=std::make_shared<std::vector<PcRemoval>>();
             const auto rc=ListPcRemovals(nullptr,*removed,&detection.cancel);
             if(R_FAILED(rc)){nexus::Log("pc-startup-removals",rc);return {};}
             if(!removed->empty()){detection.removals=std::move(removed);return {};}
         }
-        if(!detection.checked_direct) {
+        if(pc_drive&&!detection.checked_direct) {
             auto items=std::make_shared<std::vector<PcDirectPlay>>();
             auto rc=ListPcDirectPlay(status.generation,*items,&detection.cancel);
             if(R_FAILED(rc))nexus::Log("pc-startup-direct-play",rc);
@@ -85,6 +88,8 @@ void DetectPcInstalls(void*) {
         }
         auto scan = std::make_shared<UsbImportScan>();
         if (R_FAILED(ScanUsbImports(nullptr,*scan,status.generation,&detection.cancel,false)) || !scan->complete || Stopped()) return {};
+        nexus::Log("pc-library-boot-map",exchange::SaveBootMap(*scan,detection.cancel));
+        if(!pc_drive||Stopped())return {};
         SelectNewFamilies(*scan);
         return scan->titles.empty() ? nullptr : scan;
     };

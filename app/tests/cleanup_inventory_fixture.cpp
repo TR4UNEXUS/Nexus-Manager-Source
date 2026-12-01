@@ -2,6 +2,7 @@
 #include "nexus/safety.hpp"
 #include <algorithm>
 #include <array>
+#include "nexus/localize.hpp"
 #include <cassert>
 #include <cstring>
 #include <iostream>
@@ -15,9 +16,10 @@ constexpr Result Invalid=99,Fault=100;
 #define R_TRY(x) {auto rc_=(x);if(rc_)return rc_;}
 #define R_UNLESS(x,r) {if(!(x))return r;}
 constexpr int NcmContentMetaType_Unknown=0,NcmContentMetaType_Application=0x80,NcmContentMetaType_Patch=0x81,NcmContentMetaType_AddOnContent=0x82,NcmContentMetaType_DataPatch=0x84,NcmContentInstallType_Unknown=7;
+constexpr int NcmContentType_Meta=0;
 void CleanupStage(const char*){}
 struct NcmContentId{u8 c[16]{};};
-struct NcmContentInfo{NcmContentId content_id;u8 rest[8]{};};
+struct NcmContentInfo{NcmContentId content_id;u8 rest[7]{};u8 content_type{};};
 struct NcmContentMetaHeader{u16 extended_header_size{},content_count{},content_meta_count{};u8 attributes{},storage_id{};};
 struct NcmContentMetaKey{u64 id{};u32 version{};u8 type{},install_type{};};
 struct Row{NcmContentMetaKey key;std::vector<u8> raw;};

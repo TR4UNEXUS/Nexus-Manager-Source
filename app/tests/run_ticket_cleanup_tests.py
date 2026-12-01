@@ -12,7 +12,7 @@ def block(name):
 fixture=(root/'tests/ticket_cleanup_fixture.cpp').read_text()
 models='\n'.join(block('struct '+name+' {')+';' for name in ('File','Record','Inventory','TicketList','TicketRemovalState'))
 fixture=fixture.replace('// MODEL_PRODUCTION',models).replace('// API_PRODUCTION',api[api.index('enum class CleanupKind'):api.index('// Inventory and preview')])
-functions='\n'.join(block(name) for name in ('Result FileMatches(', 'Result ReadTickets(', 'Result ReadRights(', 'Result MissingTicketGames(', 'Result TicketInventory(', 'bool UnusedTicket(', 'Result PreviewTicketRemoval(', 'Result ApplyTicketRemoval(', 'Result ScanUnusedTickets(', 'Result ScanGameLocations(', 'Result KeepSharedRecord(', 'Result RemovedFileAbsent('))
+functions='\n'.join(block(name) for name in ('Result FileMatches(', 'Result ReadTickets(', 'Result ReadRights(', 'Result MissingTicketGames(', 'void RememberRegistrations(', 'Result TicketInventory(', 'u64 TicketTitle(', 'bool UnusedTicket(', 'std::string TicketName(', 'Result ReadVisibleTicketMatches(', 'Result PreviewTicketRemoval(', 'Result ApplyTicketRemoval(', 'Result ScanTicketLibrary(', 'Result ScanUnusedTickets(', 'bool GameTicketTitle(', 'Result RemoveUnusedGameTickets(', 'Result ScanGameLocations(', 'Result KeepSharedRecord(', 'Result RemovedFileAbsent('))
 functions+='\n'+block('Result PhysicalFiles(').replace('Result PhysicalFiles(', 'Result InventoryPhysicalFiles(')
 fixture=fixture.replace('// FUNCTIONS_PRODUCTION',functions)
 with tempfile.TemporaryDirectory(prefix='nexus-ticket-cleanup-') as directory:

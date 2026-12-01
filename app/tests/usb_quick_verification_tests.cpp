@@ -58,6 +58,15 @@ int main(){
     Fresh(yati);file=File(19,2*MiB);Written(yati,file);register_result=PublishFailure;
     assert(yati.PublishNca(file)==PublishFailure&&BytesRead()==0&&!yati.usb_verified.Find(VerificationKey(file,1)));
 
+    // Modified NSZ readback uses the exact decoded package, including the end of its body.
+    Fresh(yati);file=File(22,2*MiB);file.package_bytes=true;file.placeholder_owned=true;
+    bytes.assign(file.expected_size,22);sha256CalculateHash(file.hash,bytes.data(),bytes.size());
+    yati.quick_usb_final_verify=false;assert(!yati.PublishNca(file));
+    file.hash[31]^=1;assert(yati.PublishNca(file)==HashFailure);
+    Fresh(yati);file.hash[31]^=1;Written(yati,file);assert(!yati.PublishNca(file));
+    register_result=nexus::registration::ContentAlreadyExists;storage_size=file.expected_size;file.hash[4]^=1;
+    assert(yati.PublishNca(file)==register_result);
+
     // Every exact key component participates in matching; cache exhaustion
     // restores full checking and does not fail a legitimate content request.
     Fresh(yati);file=File(20,2*MiB);Written(yati,file);const auto key=VerificationKey(file,1);

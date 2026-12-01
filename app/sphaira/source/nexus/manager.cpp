@@ -6,6 +6,10 @@
 #include "nexus/index_recovery.hpp"
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/manager.hpp"
+#include "nexus/game_cleanup.hpp"
+#include "nexus/content_compat_core.hpp"
+#include "yati/container/nsp.hpp"
+#include "yati/container/xci.hpp"
 #include "nexus/package.hpp"
 #include "nexus/linked_game_folder.hpp"
 #include "nexus/package_playback.hpp"
@@ -358,6 +362,33 @@ public:
         return client.Read(generation,path,off,buf,std::min<u64>(length,size-off),*actual);
     }
 };
+}
+
+Result InspectRemovalPackage(u64 gen,const std::string& path,ReviewedPackage& package,std::set<std::array<u8,16>>& ids){
+    ids.clear();package={};
+    UsbSource source(gen,path);R_TRY(source.GetOpenResult());
+    R_UNLESS(source.Size()&&source.Size()<=INT64_MAX,nexus::Invalid);
+    const auto kind=nexus::package::Classify(path);
+    std::unique_ptr<yati::container::Base> container;
+    if(kind==nexus::package::Kind::Nsp)container=std::make_unique<yati::container::Nsp>(&source,source.Size());
+    else if(kind==nexus::package::Kind::Xci)container=std::make_unique<yati::container::Xci>(&source,source.Size());
+    else return nexus::Invalid;
+    yati::container::Collections members;R_TRY(container->GetCollections(members));
+    R_UNLESS(!members.empty()&&members.size()<=65536,nexus::Invalid);
+    Sha256Context hash;sha256ContextCreate(&hash);
+    bool meta=false;
+    for(const auto& m:members){
+        R_UNLESS(m.offset>=0&&m.size>=0&&u64(m.offset)<=source.Size()&&u64(m.size)<=source.Size()-u64(m.offset),nexus::Invalid);
+        sha256ContextUpdate(&hash,m.name.c_str(),m.name.size()+1);sha256ContextUpdate(&hash,&m.offset,sizeof(m.offset));sha256ContextUpdate(&hash,&m.size,sizeof(m.size));
+        std::array<u8,16> id{};
+        if(nexus::compat::ContentName(m.name,id.data(),false)){
+            R_UNLESS(ids.insert(id).second&&m.size>=0xc00,nexus::Invalid);meta|=m.name.ends_with(".cnmt.nca");
+            u64 got{};std::array<u8,0xc00> header{};R_TRY(source.Read(header.data(),m.offset,header.size(),&got));
+            R_UNLESS(got==header.size(),nexus::Invalid);sha256ContextUpdate(&hash,header.data(),header.size());
+        }else if(!m.name.ends_with(".tik")&&!m.name.ends_with(".cert")&&!m.name.ends_with(".xml")&&!m.name.ends_with(".jpg"))return nexus::Invalid;
+    }
+    R_UNLESS(meta&&!ids.empty(),nexus::Invalid);
+    package.path=path;package.size=source.Size();sha256ContextGetHash(&hash,package.directory_hash.data());return 0;
 }
 
 std::string HexId(const void* ptr,size_t size) {

@@ -38,7 +38,7 @@ def main():
     source = path.read_text()
     storage = '\n'.join(block(source, m) for m in ('struct Storage {', 'Result CheckStorage(', 'Result InspectContent('))
     markers = ('struct Meta {', 'struct TransferSession {', 'bool SameVerifiedMeta(', 'Result LoadMeta(',
-               'struct SharedReferenceReader {', 'Result AppMetas(', 'static Result RemoveVerifiedSourceInSession(')
+               'struct SharedReferenceReader {', 'struct MoveSourceCheck {', 'Result AppMetas(', 'static Result RemoveVerifiedSourceInSession(')
     production = '\n'.join(block(source, m) for m in markers)
     fixture = (root / 'tests/installed_cleanup_fixture.hpp').read_text()
     fixture = fixture.replace('// PRODUCTION_STORAGE', storage).replace('// PRODUCTION_META_AND_CLEANUP', production)

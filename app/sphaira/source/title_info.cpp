@@ -653,7 +653,8 @@ Result GetControlPathFromStatus(const NsApplicationContentMetaStatus& status, u6
     return ncm::GetFsPathFromContentId(&cs, key, content_id, out_program_id, out_path);
 }
 
-auto GetCachedTitleName(u64 app_id) -> std::string {
+auto GetCachedTitleName(u64 app_id, std::vector<u8>* icon) -> std::string {
+    if(icon)icon->clear();
     if (!app_id || R_FAILED(ns::Initialize())) return {};
     auto control = std::make_unique<NsApplicationControlData>();
     u64 size{};
@@ -662,6 +663,7 @@ auto GetCachedTitleName(u64 app_id) -> std::string {
     std::string name;
     if (R_SUCCEEDED(rc) && size >= sizeof(NacpStruct) && size <= sizeof(*control)) {
         NormalizeNacpLangData(control->nacp);
+        if(icon)icon->assign(control->icon,control->icon+(size-sizeof(NacpStruct)));
         // Do not interpret a failed/unknown compressed language table as text.
         if (reinterpret_cast<const u8*>(&control->nacp)[0x3215] == 0) {
             NacpLanguageEntry* desired{};

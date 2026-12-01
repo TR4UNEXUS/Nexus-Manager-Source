@@ -60,6 +60,8 @@ Result CreateThread(Thread* thread,void(*entry)(void*),void* arg,size_t stack){
 }
 }
 namespace nexusapp {
+struct PcDirectPlay {u64 generation;};
+Result ListPcDirectPlay(u64,std::vector<PcDirectPlay>&,const std::atomic_bool*){return 0;}
 struct PcRemoval {u64 generation;};
 Result ListPcRemovals(void*,std::vector<PcRemoval>& out,const std::atomic_bool*){
     if(removed)out.push_back({current_generation});
@@ -67,6 +69,10 @@ Result ListPcRemovals(void*,std::vector<PcRemoval>& out,const std::atomic_bool*)
 }
 struct Row {struct {u64 application_id;} record;bool needs_home_import;bool selected;};
 struct UsbImportScan {u64 generation{};bool complete{};std::vector<Row> titles;};
+namespace exchange {
+unsigned published{};
+Result SaveBootMap(const UsbImportScan& scan,const std::atomic_bool& cancel){assert(scan.complete&&!cancel.load());++published;return 0;}
+}
 Result UsbImportPending(bool& out){++pending_reads;out=pending;return pending_error;}
 Result MissingRoutingWithConsoleBackup(bool& out){out=backup;return 0;}
 struct Plan {std::vector<bool> selected;};
@@ -109,7 +115,8 @@ int main(){
     Reset();StartAndWait();auto found=TakeDetectedPcInstalls();
     CHECK(found&&found->titles.size()==2&&found->titles[0].record.application_id==1&&found->titles[1].record.application_id==1);
     CHECK(!TakeDetectedPcInstalls());StartPcInstallDetection();CHECK(created==1&&joined==1&&closed==1);
-    for(bool* no:{&available,&compatible,&marker}){
+    Reset();marker=false;const auto maps=exchange::published;StartAndWait();CHECK(!TakeDetectedPcInstalls()&&scans==1&&exchange::published==maps+1);
+    for(bool* no:{&available,&compatible}){
         Reset();*no=false;StartAndWait();CHECK(!TakeDetectedPcInstalls()&&scans==0);
     }
     for(bool* yes:{&partial,&pending,&backup}){

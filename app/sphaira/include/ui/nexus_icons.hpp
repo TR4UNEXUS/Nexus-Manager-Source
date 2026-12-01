@@ -11,15 +11,10 @@ struct Point { float x,y; };
 template<class Painter> void PaintIcon(Painter& p,MenuIcon icon) {
     switch(icon) {
     case MenuIcon::MorePc:
-        // A desktop screen with transfer arrows and a stable monitor stand.
-        p.Rect(10,14,76,52,6);
-        p.Path({{10,56},{86,56}},false);
-        p.Path({{39,67},{37,80},{59,80},{57,67}},false);
-        p.Path({{28,83},{68,83}},false);
-        p.Path({{26,29},{67,29},{60,22}},false);
-        p.Path({{67,29},{60,36}},false);
-        p.Path({{68,44},{27,44},{34,37}},false);
-        p.Path({{27,44},{34,51}},false);
+        p.Path({{54,60},{8,60},{8,16},{68,16},{68,35}},false);
+        p.Path({{36,60},{36,76}},false);
+        p.Path({{20,76},{51,76}},false);
+        p.Rect(60,40,28,44,6);
         break;
     case MenuIcon::MoreCartridge:
         // Distinct game-card shape, recessed game label and contact row.
@@ -54,61 +49,22 @@ template<class Painter> void PaintIcon(Painter& p,MenuIcon icon) {
         p.Path({{24,73},{35,61}},false);
         break;
     case MenuIcon::HomeLibrary:
-        // Offset game cases, open behind the foreground controller. Their
-        // outlines stop at the overlap so the silhouette remains readable.
-        p.Path({{25,13},{69,13},{78,22},{78,42}},false);
-        p.Path({{20,19},{64,19},{72,27},{72,43}},false);
-        p.Path({{27,79},{12,79},{12,27},{59,27},{65,33},{65,44}},false);
-        p.Path({{22,27},{22,79}},false);
-        p.Rect(31,36,22,9,2);
-        p.Path({{36,50},{72,50},{80,56},{88,78},{85,84},{77,84},{65,74},
-                {43,74},{32,84},{25,84},{22,78},{29,56}},true);
-        p.Path({{33,62},{47,62}},false);
-        p.Path({{40,55},{40,69}},false);
-        p.Circle(66,58,2.5f);p.Circle(75,66,2.5f);
-        p.Path({{53,67},{58,67}},false);
+        p.Rect(12,16,48,64,8);
+        p.Path({{72,24},{80,24},{80,76},{72,76}},false);
+        p.Path({{24,32},{48,32}},false);
+        p.Path({{28,44},{46,54},{28,64}},true);
         break;
     case MenuIcon::HomeInstall:
-        // A broad download arrow entering a recessed storage tray. This does
-        // not resemble the SD-only source icon used by the file browser.
-        p.Path({{42,12},{54,12},{54,34},{65,34},{48,51},{31,34},{42,34}},true);
-        p.Path({{19,54},{24,43},{29,43}},false);
-        p.Path({{67,43},{72,43},{77,54}},false);
-        p.Path({{14,55},{34,55},{40,64},{56,64},{62,55},{82,55},
-                {82,80},{77,85},{19,85},{14,80}},true);
-        p.Path({{26,75},{57,75}},false);
-        p.Circle(70,75,2.5f);
+        p.Path({{48,12},{48,58}},false);
+        p.Path({{30,40},{48,58},{66,40}},false);
+        p.Path({{12,60},{12,80},{84,80},{84,60}},false);
         break;
     case MenuIcon::FileManager:
-        // Folder, folded document and two opposed arrows: a file action rather
-        // than a storage device. Arrowheads remain distinct at small sizes.
-        p.Path({{11,39},{11,24},{34,24},{43,33},{81,33},{81,39}},false);
-        p.Path({{45,32},{45,11},{64,11},{76,23},{76,32}},false);
-        p.Path({{64,11},{64,23},{76,23}},false);
-        p.Path({{52,29},{67,29}},false);
-        p.Path({{11,41},{86,41},{79,83},{17,83}},true);
-        p.Path({{29,55},{65,55}},false);
-        p.Path({{58,48},{65,55},{58,62}},false);
-        p.Path({{65,70},{29,70}},false);
-        p.Path({{36,63},{29,70},{36,77}},false);
+        p.Path({{12,33},{12,24},{32,24},{41,32},{77,32},{77,40}},false);
+        p.Path({{12,40},{85,40},{75,76},{12,76}},true);
         break;
     case MenuIcon::More:
-        // A consistent tool grid with a larger gear in the last position.
-        p.Rect(12,12,27,27,5);
-        p.Path({{19,25},{32,25}},false);
-        p.Path({{25.5f,18.5f},{25.5f,31.5f}},false);
-        p.Rect(52,12,31,24,5);
-        p.Path({{58,24},{63,24}},false);
-        p.Circle(67,24,4);
-        p.Path({{71,24},{77,24}},false);
-        p.Rect(12,53,24,31,5);
-        p.Path({{19,63},{29,63}},false);
-        p.Path({{19,73},{29,73}},false);
-        p.Path({{61,43},{71,43},{73,49},{78,51},{84,49},{89,58},
-                {84,63},{84,69},{89,74},{84,83},{78,81},{73,83},
-                {71,89},{61,89},{59,83},{54,81},{48,83},{43,74},
-                {48,69},{48,63},{43,58},{48,49},{54,51},{59,49}},true);
-        p.Circle(66,66,9);
+        for(int x:{16,54})for(int y:{16,54})p.Rect(x,y,26,26,5);
         break;
     case MenuIcon::Folder:
         p.Path({{12,40},{12,23},{38,23},{48,33},{80,33},{80,40}},false);

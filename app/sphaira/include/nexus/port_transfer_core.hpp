@@ -20,13 +20,14 @@ inline bool Safe(std::string_view p){
     const auto lower=Fold(std::string(p));
     for(auto root:{"/nintendo","/atmosphere","/bootloader","/emummc","/registered","/placehld","/private","/config",
                    "/switch/nexusmanager","/switch/usbloader","/switch/sphaira"})if(Within(lower,root))return false;
-    return lower!="/switch" && lower!="/homebrew";
+    return lower!="/switch" && lower!="/switch/pc ports" && lower!="/homebrew";
 }
 inline std::string DefaultRoot(std::string_view nro){
     if(!Safe(nro)||!nexus_vsd::Nro(nro))return {};
     // Include the entire app folder, including nested runtimes and game data.
     if(nro.starts_with("/switch/")){
-        auto end=nro.find('/',8);return std::string(nro.substr(0,end==nro.npos?nro.size():end));
+        const bool pc=Fold(std::string(nro)).starts_with("/switch/pc ports/");
+        auto end=nro.find('/',pc?std::string_view("/switch/PC Ports/").size():8);return std::string(nro.substr(0,end==nro.npos?nro.size():end));
     }
     const auto end=nro.find_last_of('/');return end?std::string(nro.substr(0,end)):std::string(nro);
 }

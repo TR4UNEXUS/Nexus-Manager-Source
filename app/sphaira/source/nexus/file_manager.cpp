@@ -74,7 +74,7 @@ public:
     u64 Generation(bool usb)const{return usb?usb_generation:sd_generation;}
     Result Check(){
         if(progress)R_TRY(progress->ShouldExitResult());
-        R_UNLESS(nexus::lifecycle::CanPoll()&&nexus::transfer::Active()==nexus::transfer::Mode::Off,nexus::Unavailable);
+        R_UNLESS(nexus::lifecycle::CanPoll()&&nexus::transfer::LibraryStorageAvailable(),nexus::Unavailable);
         if(usb_generation)R_TRY(client.Check(usb_generation));
         if(vsd_available){NexusVsdStatus vsd{};R_TRY(client.VirtualSdStatus(vsd));R_UNLESS(!(vsd.flags&(NEXUS_VSD_ACTIVE|NEXUS_VSD_ARMED)),nexus::Unavailable);}
         else {Result rc{};R_UNLESS(nexus::Detect(rc)==nexus::Provider::Absent,R_FAILED(rc)?rc:nexus::Unavailable);}
@@ -175,6 +175,11 @@ void Failure(Report& r,bool move,bool deleting,const std::string& destination){
     if(!r.staged_path.empty())r.detail+="A temporary item may remain at "_nx+Location(destination.starts_with("USB:"),r.staged_path)+". Select that item in File manager and choose Delete to review and remove it.\n";
     r.detail+="Nothing was silently overwritten."_nx;
 }
+}
+Result VolumeGeneration(ui::ProgressBox* p,bool usb,u64& generation){
+    generation=0;
+    if(usb){nexus::Client client;nexus::Status status{};R_TRY(client.Query(status));R_UNLESS(status.Available(),nexus::Unavailable);generation=status.generation;}
+    IO io(p,usb,generation);R_TRY(io.Open(true));generation=io.Generation(usb);return 0;
 }
 Result ListFiles(ui::ProgressBox* p,bool usb,const std::string& path,std::vector<nexusapp::Item>& items,u64& generation){
     // Browsing never mutates: show protected storage and retained staging

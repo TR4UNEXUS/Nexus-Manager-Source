@@ -3,7 +3,12 @@
 #include "nexus/diagnostics.hpp"
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/game_cleanup.hpp"
+#include "nexus/title_catalogue.hpp"
+#include "title_info.hpp"
 #include "nexus/game_cleanup_core.hpp"
+#include "nexus/pc_direct_play.hpp"
+#include "nexus/file_manager_core.hpp"
+#include "nexus/direct_play_request.hpp"
 #include "nexus/usb_import_diagnostic.hpp"
 #include "nexus/usb_import.hpp"
 #include "nexus/usb_import_scan_core.hpp"
@@ -60,7 +65,7 @@ struct Session {
     explicit Session(ui::ProgressBox* p):progress(p){}
     ~Session(){ncmContentMetaDatabaseClose(&db);ncmContentStorageClose(&storage);if(ns)sphaira::ns::Exit();if(ncm)ncmExit();}
     const std::atomic_bool* cancel{};
-    Result Check(){if(progress)R_TRY(progress->ShouldExitResult());R_UNLESS((!cancel||!cancel->load())&&nexus::lifecycle::CanPoll()&&nexus::transfer::Active()==nexus::transfer::Mode::Off,nexus::Unavailable);
+    Result Check(){if(progress)R_TRY(progress->ShouldExitResult());R_UNLESS((!cancel||!cancel->load())&&nexus::lifecycle::CanPoll()&&nexus::transfer::LibraryStorageAvailable(),nexus::Unavailable);
         if(target==Target::Usb){nexus::Client c;R_TRY(c.Check(generation));}return 0;}
     Result Open(Target t,bool placeholders=true){
         R_UNLESS(nexus::ValidTarget(t),Invalid);target=t;
@@ -124,9 +129,11 @@ Result PhysicalFiles(Session& s,Inventory& out,bool sizes=true){
     CleanupStage("listing physical game files"_nx);
     if(s.target==Target::Usb){
         nexus::Client client;std::vector<nexus::Entry> buckets;auto rc=client.List(s.generation,"/registered",buckets);
-        if(rc==MissingUsb)return 0;R_TRY(rc);R_UNLESS(buckets.size()<=256,Invalid);
+        if(rc==MissingUsb||rc==MAKERESULT(2,1))return 0;R_TRY(rc);R_UNLESS(buckets.size()<=MaxFiles,Invalid);
         for(const auto& bucket:buckets){
             R_TRY(s.Check());const std::string name(bucket.name,strnlen(bucket.name,sizeof(bucket.name)));
+            // Desktop metadata beside the 256 shards is not game content.
+            if(!bucket.directory&&!name.ends_with(".nca"))continue;
             R_UNLESS(bucket.directory&&name.size()==8&&name.substr(0,6)=="000000"&&nexus::usb_import::Hex(name[6])>=0&&nexus::usb_import::Hex(name[7])>=0,Invalid);
             std::vector<nexus::Entry> entries;R_TRY(client.List(s.generation,"/registered/"+name,entries));
             for(const auto& entry:entries){Id id{};const std::string filename(entry.name,strnlen(entry.name,sizeof(entry.name)));
@@ -235,7 +242,7 @@ Result FileMatches(Session& s,const File& f){
 // proof that the intended file is gone.
 Result RemovedFileAbsent(Session& s,const File& f){
     R_TRY(s.Check());
-    if(s.target==Target::Usb){nexus::Client client;nexus::Info info{};R_TRY(client.Check(s.generation));R_UNLESS(client.Stat(s.generation,f.path,info)==MissingUsb,Invalid);}
+    if(s.target==Target::Usb){nexus::Client client;nexus::Info info{};R_TRY(client.Check(s.generation));const auto absent=client.Stat(s.generation,f.path,info);R_UNLESS(absent==MissingUsb||absent==MAKERESULT(2,1),R_FAILED(absent)?absent:Invalid);}
     else{bool has{};R_TRY(ncmContentStorageHas(&s.storage,&has,&f.id));R_UNLESS(!has,Invalid);}
     return 0;
 }
@@ -260,18 +267,40 @@ Result ReadTickets(ui::ProgressBox* p,TicketList& out){
 // Read the actual NCA header on the chosen physical storage. Some older USB
 // NCM rights-query implementations returned zero on path errors; zero from
 // that API must never be taken as proof that a ticket is unused.
-Result ReadRights(ui::ProgressBox* p,const Inventory& i,std::map<Id,Rights>& rights){
-    rights.clear();Session session(p);R_TRY(session.Open(i.target));R_UNLESS(session.generation==i.generation,nexus::Unavailable);
-    R_TRY(splCryptoInitialize());ON_SCOPE_EXIT(splCryptoExit());
-    keys::Keys keys{};ON_SCOPE_EXIT(keys={});R_TRY(keys::parse_keys(keys,false));
+Result ReadRights(ui::ProgressBox* p,const Inventory& i,std::map<Id,Rights>& rights,bool display_only=false){
+    rights.clear();Session session(p);R_TRY(session.Open(i.target,false));R_UNLESS(session.generation==i.generation,nexus::Unavailable);
+    keys::Keys keys{};bool tried_keys=false,spl_open=false;Result key_result{};
+    ON_SCOPE_EXIT(if(spl_open)splCryptoExit();keys={};);
+    size_t checked=0;
     p->NewTransfer("Checking content permissions"_nx);
     for(const auto& [id,file]:i.files){
-        R_TRY(FileMatches(session,file));nca::Header header{};R_UNLESS(file.size>=sizeof(header),Invalid);
-        R_TRY(ReadContent(i.target,session.storage,file.id,i.generation,0,&header,sizeof(header)));
-        if(!header.IsValid())R_TRY(nca::DecryptHeader(&header,keys,header));
-        R_UNLESS(header.IsValid()&&header.size==file.size&&header.content_type<=nca::ContentType_PublicData,Invalid);
-        Rights value{};memcpy(value.data(),&header.rights_id,16);rights.emplace(id,value);
-        R_TRY(FileMatches(session,file));p->UpdateTransfer(rights.size(),i.files.size());
+        R_TRY(session.Check());
+        Rights value{};
+        const auto read=[&]()->Result{
+            R_TRY(FileMatches(session,file));
+            if(display_only&&i.target!=Target::Usb){
+                NcmRightsId native{};
+                if(R_SUCCEEDED(ncmContentStorageGetRightsIdFromContentId(&session.storage,&native,&file.id,FsContentAttributes_All))){
+                    memcpy(value.data(),&native.rights_id,16);
+                    if(value!=Rights{})return FileMatches(session,file);
+                }
+            }
+            nca::Header header{};R_UNLESS(file.size>=sizeof(header),Invalid);
+            R_TRY(ReadContent(i.target,session.storage,file.id,i.generation,0,&header,sizeof(header)));
+            if(!header.IsValid()){
+                if(!tried_keys){
+                    tried_keys=true;key_result=splCryptoInitialize();spl_open=R_SUCCEEDED(key_result);
+                    if(spl_open)key_result=keys::parse_keys(keys,false);
+                }
+                R_TRY(key_result);R_TRY(nca::DecryptHeader(&header,keys,header));
+            }
+            R_UNLESS(header.IsValid()&&header.size==file.size&&header.content_type<=nca::ContentType_PublicData,Invalid);
+            memcpy(value.data(),&header.rights_id,16);
+            return FileMatches(session,file);
+        }();
+        if(R_SUCCEEDED(read))rights.emplace(id,value);
+        else if(!display_only)return read;
+        p->UpdateTransfer(++checked,i.files.size());
     }
     return session.Check();
 }
@@ -299,7 +328,8 @@ Result KeepSharedRecord(ui::ProgressBox* p,Target target,const Record& record,bo
         return UsbRoutingReferences(record.ids,keep);
     }
     for(const auto& id:record.ids){R_TRY(p->ShouldExitResult());nexus::Info info{};const auto content=Content(id);const auto r=client.Stat(status.generation,CanonicalUsbContentPath(content),info);
-        if(r==MissingUsb)continue;R_TRY(r);R_UNLESS(!info.directory,Invalid);keep=true;}
+        if(r==MissingUsb||r==MAKERESULT(2,1))continue;
+        R_TRY(r);R_UNLESS(!info.directory,Invalid);keep=true;}
     return 0;
 }
 }
@@ -319,7 +349,7 @@ Result ScanGameLocations(ui::ProgressBox* p,std::vector<Game>& games){
     for(auto target:{Target::Sd,Target::Internal,Target::Usb}){
         R_TRY(p->ShouldExitResult());
         const auto rc=[&]()->Result{
-            Session session(p);R_TRY(session.Open(target));Inventory i;i.target=target;i.generation=session.generation;
+            Session session(p);R_TRY(session.Open(target,false));Inventory i;i.target=target;i.generation=session.generation;
             R_TRY(Database(session,i));R_TRY(PhysicalFiles(session,i));
             R_TRY(session.Check());
             const auto slot=static_cast<size_t>(target);checked[slot]=true;
@@ -360,6 +390,7 @@ Result ScanGameLocations(ui::ProgressBox* p,std::vector<Game>& games){
 struct TicketRemovalState {
     TicketList tickets;
     std::set<Rights> used;
+    std::map<u64,std::pair<u64,u8>> registrations;
     std::set<Id> mapped;
     std::array<Digest,3> stamps{};
     std::array<u64,3> generations{};
@@ -367,9 +398,15 @@ struct TicketRemovalState {
     bool operator==(const TicketRemovalState&)const=default;
 };
 namespace {
+void RememberRegistrations(const Inventory& inventory,TicketRemovalState& state){
+    for(const auto& record:inventory.records)if(core::UserApplication(record.application))
+        state.registrations[record.key.id]={record.application,record.key.type};
+    for(auto app:inventory.home)if(core::UserApplication(app))
+        state.registrations.try_emplace(app,app,NcmContentMetaType_Application);
+}
 Result TicketInventory(ui::ProgressBox* p,TicketRemovalState& out,std::string& detail,const std::set<Id>* removed_on_pc=nullptr){
     out={};detail="Could not account for all game content. Keep the SD card and USB drive connected, close installers and repair unreadable content before removing tickets."_nx;
-    R_UNLESS(nexus::lifecycle::CanPoll()&&nexus::transfer::Active()==nexus::transfer::Mode::Off,nexus::Unavailable);
+    R_UNLESS(nexus::lifecycle::CanPoll()&&nexus::transfer::LibraryStorageAvailable(),nexus::Unavailable);
     R_TRY(ReadTickets(p,out.tickets));R_TRY(ReadUsbRoutingContent(out.mapped));
     Result provider_result{};const auto provider=nexus::Detect(provider_result);
     if(provider==nexus::Provider::Unknown)return provider_result;
@@ -378,6 +415,7 @@ Result TicketInventory(ui::ProgressBox* p,TicketRemovalState& out,std::string& d
     for(auto target:{Target::Sd,Target::Internal,Target::Usb}){
         if(target==Target::Usb&&!out.usb)continue;
         Inventory i;R_TRY(ReadInventory(p,target,i));const auto index=static_cast<size_t>(target);
+        RememberRegistrations(i,out);
         R_UNLESS(!i.usb_unknown,Invalid);
         if(!i.placeholders.empty()){detail="Unfinished installs are present. Finish them, or review and remove the unwanted unfinished installs in Cleanup before checking unused tickets."_nx;return nexus::Unavailable;}
         if(target==Target::Usb){
@@ -400,21 +438,67 @@ Result TicketInventory(ui::ProgressBox* p,TicketRemovalState& out,std::string& d
     if(out.usb){nexus::Client client;R_TRY(client.Check(out.generations[2]));}
     detail.clear();return p->ShouldExitResult();
 }
-bool UnusedTicket(const TicketRemovalState& state,const Rights& id){
-    u64 title{};for(size_t j=0;j<8;++j)title=(title<<8)|id[j];
-    return core::UserApplication(title)&&state.tickets.Has(id)&&!state.used.contains(id);
+u64 TicketTitle(const Rights& id){
+    u64 title{};for(size_t j=0;j<8;++j)title=(title<<8)|id[j];return title;
 }
-std::string TicketName(const Rights& id){
-    u64 title{};for(size_t j=0;j<8;++j)title=(title<<8)|id[j];
-    char fallback[48];snprintf(fallback,sizeof(fallback),"Unused ticket %016llX"_nx,static_cast<unsigned long long>(title));
-    if(R_FAILED(ns::Initialize()))return fallback;ON_SCOPE_EXIT(ns::Exit());
-    auto control=std::make_unique<NsApplicationControlData>();u64 actual{};
-    if(R_FAILED(nsGetApplicationControlData(NsApplicationControlSource_Storage,title,control.get(),sizeof(*control),&actual))||actual<sizeof(control->nacp)||control->nacp.titles_data_format!=0)return fallback;
-    NacpLanguageEntry* entry{};
-    if(R_FAILED(nacpGetLanguageEntry(&control->nacp,&entry))||!entry)return fallback;
-    const auto length=strnlen(entry->name,sizeof(entry->name));std::string name(entry->name,length);
-    if(!length||length==sizeof(entry->name)||!nexus::usb_import::Utf8(name)||std::any_of(name.begin(),name.end(),[](unsigned char c){return c<32||c==127;}))return fallback;
-    return name+" - unused ticket"_nx;
+bool UnusedTicket(const TicketRemovalState& state,const Rights& id){
+    const auto title=TicketTitle(id);
+    return core::UserApplication(title)&&state.tickets.Has(id)&&!state.used.contains(id)&&!state.registrations.contains(title);
+}
+std::string TicketName(const Rights& id,const TicketRemovalState& state){
+    const auto title_id=TicketTitle(id);
+    const auto reg=state.registrations.find(title_id);
+    u8 type{};
+    auto catalogue_name=nexus::titles::TicketGameName(title_id,type);
+    u64 parent=title_id;
+    if(reg!=state.registrations.end()){parent=reg->second.first;type=reg->second.second;}
+    else if(type==NcmContentMetaType_Patch)parent=title_id&~u64{0xfff};
+    else if(type==NcmContentMetaType_AddOnContent&&title_id>=0x1000)parent=(title_id-0x1000)&~u64{0xfff};
+    // A ticket can outlive its update or DLC. Use a known parent for its label
+    // only. Naming a title must never establish ticket use or allow deletion.
+    if(!type&&core::UserApplication(title_id)){
+        const auto suffix=title_id&0xfff;
+        const bool patch=suffix==0x800;
+        if(patch||(suffix&&title_id>=0x1000)){
+            const auto candidate=(patch?title_id:title_id-0x1000)&~u64{0xfff};
+            u8 candidate_type{};
+            nexus::titles::TicketGameName(candidate,candidate_type);
+            const auto known=state.registrations.find(candidate);
+            if(candidate_type==NcmContentMetaType_Application||
+               (known!=state.registrations.end()&&known->second.second==NcmContentMetaType_Application)){
+                parent=candidate;
+                type=patch?NcmContentMetaType_Patch:NcmContentMetaType_AddOnContent;
+            }
+        }
+    }
+    auto name=title::GetCachedTitleName(parent);
+    if(name.empty())name=std::move(catalogue_name);
+    if(name.empty()&&parent!=title_id){u8 base_type{};name=nexus::titles::TicketGameName(parent,base_type);}
+    if(name.empty()&&reg!=state.registrations.end())name=title::GetEnglishTitleName(parent);
+    if(name.empty()){char fallback[40];snprintf(fallback,sizeof(fallback),"Title %016llX",static_cast<unsigned long long>(title_id));name=fallback;}
+    if(type==NcmContentMetaType_Patch)name+=" (update)"_nx;
+    if(type==NcmContentMetaType_AddOnContent||type==NcmContentMetaType_DataPatch)name+=" (DLC)"_nx;
+    return name;
+}
+// Partial results may identify a used ticket. Only TicketInventory can establish non-use.
+Result ReadVisibleTicketMatches(ui::ProgressBox* p,TicketRemovalState& state){
+    R_UNLESS(nexus::lifecycle::CanPoll()&&nexus::transfer::LibraryStorageAvailable(),nexus::Unavailable);
+    state.used.clear();state.registrations.clear();
+    std::vector<Game> home;
+    if(R_SUCCEEDED(ScanGames(p,home)))
+        for(const auto& game:home)if(core::UserApplication(game.id))
+            state.registrations.try_emplace(game.id,game.id,NcmContentMetaType_Application);
+    for(auto target:{Target::Sd,Target::Internal,Target::Usb}){
+        R_TRY(p->ShouldExitResult());
+        Session s(p);if(R_FAILED(s.Open(target,false)))continue;
+        Inventory inventory;inventory.target=target;inventory.generation=s.generation;
+        if(R_SUCCEEDED(Database(s,inventory))&&R_SUCCEEDED(s.Check()))RememberRegistrations(inventory,state);
+        if(R_FAILED(PhysicalFiles(s,inventory)))continue;
+        std::map<Id,Rights> rights;
+        if(R_FAILED(ReadRights(p,inventory,rights,true)))continue;
+        for(const auto& [id,right]:rights)if(right!=Rights{})state.used.insert(right);
+    }
+    return p->ShouldExitResult();
 }
 Result PreviewTicketRemoval(ui::ProgressBox* p,const CleanupItem& item,GameRemovalPlan& plan){
     plan={};auto state=std::make_shared<TicketRemovalState>();R_TRY(TicketInventory(p,*state,plan.detail));
@@ -442,12 +526,45 @@ Result ApplyTicketRemoval(ui::ProgressBox* p,const GameRemovalPlan& plan,GameRem
     return 0;
 }
 }
+Result ScanTicketLibrary(ui::ProgressBox* p,TicketLibrary& library){
+    library={};
+    TicketList installed;
+    R_TRY(ReadTickets(p,installed));
+    TicketRemovalState state;
+    const auto rc=TicketInventory(p,state,library.detail);
+    R_TRY(p->ShouldExitResult());
+    const bool complete=R_SUCCEEDED(rc)&&installed==state.tickets;
+    if(!complete&&library.detail.empty())library.detail="Storage changed during the check. Scan again before removing tickets."_nx;
+    if(!complete){
+        const auto matches=ReadVisibleTicketMatches(p,state);
+        R_TRY(p->ShouldExitResult());
+        if(R_FAILED(matches))nexus::Log("ticket-library-partial",matches);
+        TicketList current;R_TRY(ReadTickets(p,current));installed=std::move(current);
+    }
+    auto ids=installed.common;
+    ids.insert(installed.personal.begin(),installed.personal.end());
+    for(const auto& id:ids){
+        R_TRY(p->ShouldExitResult());
+        const auto use=state.used.contains(id)?TicketUse::InUse:
+            state.registrations.contains(TicketTitle(id))?TicketUse::Registered:
+            complete&&UnusedTicket(state,id)?TicketUse::Unused:TicketUse::Uncertain;
+        const auto reason=use==TicketUse::InUse?"Installed content uses this permission."_nx:
+            use==TicketUse::Registered?"This title is registered on the Switch. Its exact ticket use could not be confirmed."_nx:
+            use==TicketUse::Unused?"No installed file on the checked drives uses this permission. Keep it if you plan to reinstall the game."_nx:
+            "Manager could not prove this permission is unused. Keep it."_nx;
+        const auto name=TicketName(id,state);
+        const auto rights=HexId(id.data());
+        library.tickets.push_back({{CleanupKind::Ticket,Target::Internal,0,0,0,Content(id),name,
+            name+"\n"+reason+"\n\n"+"Title ID"_nx+"  "+rights.substr(0,16)+"\n"+"Rights ID"_nx+"  "+rights},use});
+    }
+    return 0;
+}
 Result ScanUnusedTickets(ui::ProgressBox* p,CleanupScan& scan){
     scan={};TicketRemovalState state;R_TRY(TicketInventory(p,state,scan.detail));
     auto all=state.tickets.common;all.insert(state.tickets.personal.begin(),state.tickets.personal.end());
     for(const auto& id:all)if(UnusedTicket(state,id)){
         R_TRY(p->ShouldExitResult());
-        scan.items.push_back({CleanupKind::Ticket,Target::Internal,0,0,0,Content(id),TicketName(id),"No installed content on the checked storage uses this ticket. Review before removing; it may belong to an uninstalled purchase. Rights ID: "_nx+HexId(id.data())});
+        scan.items.push_back({CleanupKind::Ticket,Target::Internal,0,0,0,Content(id),TicketName(id,state),"No installed content on the checked storage uses this ticket. Review before removing; it may belong to an uninstalled purchase. Rights ID: "_nx+HexId(id.data())});
     }
     scan.detail=std::to_string(scan.items.size())+" unused tickets to review. Tickets used by installed files are kept. Nothing is deleted automatically. Connect any other USB library drives before removing their tickets."_nx;
     return 0;
@@ -466,9 +583,44 @@ Result ScanCleanup(ui::ProgressBox* p,Target target,CleanupScan& scan){
     if(!i.usb_unknown)for(const auto& id:core::Unreferenced(i.references,physical)){
         const auto& f=i.files.at(id);scan.items.push_back({CleanupKind::Content,target,0,i.generation,f.size,f.id,"Unreferenced file "_nx+HexId(&f.id),"No game metadata on this storage references this NCA. Select only if you no longer need it."_nx});}
     for(const auto& [id,size]:i.placeholders)scan.items.push_back({CleanupKind::Placeholder,target,0,i.generation,size,Content(id),"Unfinished install "_nx+HexId(id.data()),"Could be a paused download. Close all installers and delete only if the install is no longer wanted."_nx});
-    scan.detail=std::to_string(scan.items.size())+" items to review. Nothing selected or deleted automatically. Saves, tickets, mods, homebrew folders and system files are kept."_nx;
+    scan.detail=std::to_string(scan.items.size())+" items to review. Nothing selected or deleted automatically. Saves, mods, homebrew folders and system files are kept. Removing a game also checks its unused tickets."_nx;
     scan.detail+=" Use Cleanup > Unused tickets to check the system ticket database."_nx;
     if(i.usb_unknown)scan.detail+=" Some USB metadata could not be identified. Game/content deletion is blocked until it can be read; unfinished installs can still be reviewed."_nx;
+    return 0;
+}
+// Restrict cleanup to this reviewed title family. A nearby ID alone does not
+// establish DLC ownership. Unregistered DLC must also match the title catalogue.
+bool GameTicketTitle(u64 id,u64 game,const std::set<u64>& known){
+    if(!core::UserApplication(game))return false;
+    if(id==game||known.contains(id))return true;
+    if((game&0xfff)!=0)return false;
+    if((id&0xfff)==0x800 && (id&~u64{0xfff})==game)return true;
+    if(!(id&0xfff)||id<0x1000||((id-0x1000)&~u64{0xfff})!=game)return false;
+    u8 type{};nexus::titles::TicketGameName(id,type);
+    return type==NcmContentMetaType_AddOnContent;
+}
+Result RemoveUnusedGameTickets(ui::ProgressBox* p,Session& session,u64 game,const std::set<u64>& known,GameRemovalReport& report){
+    TicketList installed;R_TRY(ReadTickets(p,installed));
+    std::set<Rights> candidates;
+    for(const auto* list:{&installed.common,&installed.personal})
+        for(const auto& right:*list)if(GameTicketTitle(TicketTitle(right),game,known))candidates.insert(right);
+    if(candidates.empty())return 0;
+    TicketRemovalState remaining;std::string detail;
+    R_TRY(TicketInventory(p,remaining,detail));
+    R_TRY(es::Initialize());ON_SCOPE_EXIT(es::Exit());
+    std::set<Rights> requested;
+    for(const auto& id:candidates){
+        R_TRY(session.Check());
+        if(remaining.usb){nexus::Client usb;R_TRY(usb.Check(remaining.generations[2]));}
+        if(!remaining.tickets.Has(id))continue;
+        if(!UnusedTicket(remaining,id)){++report.tickets_used;continue;}
+        FsRightsId right{};memcpy(&right,id.data(),16);
+        R_TRY(es::DeleteTicket(right));
+        requested.insert(id);
+    }
+    TicketList after;R_TRY(ReadTickets(p,after));
+    for(const auto& id:requested)if(!after.Has(id))++report.tickets_removed;
+    R_UNLESS(report.tickets_removed==requested.size(),Invalid);
     return 0;
 }
 static Result PrepareGameRemoval(ui::ProgressBox* p,const CleanupItem& item,GameRemovalPlan& plan){
@@ -498,6 +650,19 @@ static Result PrepareGameRemoval(ui::ProgressBox* p,const CleanupItem& item,Game
         else{const auto id=Identity(item.content);R_UNLESS(core::Unreferenced(i.references,PhysicalIds(i)).contains(id),Invalid);R_UNLESS(i.files.at(id).size==item.bytes,Invalid);ids.insert(id);}
         for(const auto& id:ids){state->files.push_back(i.files.at(id));R_UNLESS(plan.bytes<=UINT64_MAX-i.files.at(id).size,Invalid);plan.bytes+=i.files.at(id).size;}
         plan.files=state->files.size();
+        if(item.include_game_packages){
+            R_UNLESS(item.kind==CleanupKind::Game&&item.target==Target::Usb&&!item.cleanup_only,Invalid);
+            std::set<std::string> sources;R_TRY(LinkedSourcePaths(i.generation,item.application,sources));
+            std::set<std::string> reviewed;
+            for(const auto& path:sources){
+                R_TRY(p->ShouldExitResult());
+                if(!nexus::directplay::SafePath(path)||!nexus::files::Safe(path)||!reviewed.insert(nexus::files::Fold(path)).second)continue;
+                ReviewedPackage package;std::set<Id> members;
+                const auto rc=InspectRemovalPackage(i.generation,path,package,members);
+                if(R_FAILED(rc)||members.empty()||!std::includes(ids.begin(),ids.end(),members.begin(),members.end()))continue;
+                plan.packages.push_back(std::move(package));
+            }
+        }
         if(item.kind==CleanupKind::Game){
             // Read HOME records with NS initialized for this operation.
             CleanupStage("reading this game's HOME records"_nx);R_TRY(ns::Initialize());ON_SCOPE_EXIT(ns::Exit());R_TRY(ns::GetApplicationRecords(item.application,state->home_before));state->home_after=state->home_before;
@@ -509,7 +674,7 @@ static Result PrepareGameRemoval(ui::ProgressBox* p,const CleanupItem& item,Game
     }
     plan.shared=state->shared;plan.records=state->remove_records.size();plan.item=item;plan.item.generation=i.generation;plan.state=std::move(state);
     plan.detail="Removes only the reviewed game content from "_nx+std::string(nexus::TargetName(item.target))+". Saved progress is kept."_nx;
-    if(item.kind==CleanupKind::Game)plan.detail+=" Includes its base game, updates and DLC on this storage. Shared files and copies on other storage are kept."_nx;
+    if(item.kind==CleanupKind::Game)plan.detail+=" Includes its base game, updates and DLC on this storage. Manager also removes their unused tickets after checking other installed copies."_nx;
     return 0;
 }
 Result PreviewGameRemoval(ui::ProgressBox* p,const CleanupItem& item,GameRemovalPlan& plan){
@@ -534,6 +699,7 @@ Result ApplyGameRemoval(ui::ProgressBox* p,const GameRemovalPlan& plan,GameRemov
     GameRemovalPlan fresh;const auto preview_result=PreviewGameRemoval(p,plan.item,fresh);
     if(R_FAILED(preview_result)){report.detail=fresh.detail;return preview_result;}const auto& now=*fresh.state;
     R_UNLESS(before.before.stamp==now.before.stamp&&before.before.generation==now.before.generation&&plan.bytes==fresh.bytes&&plan.files==fresh.files&&plan.shared==fresh.shared&&plan.records==fresh.records,Invalid);
+    R_UNLESS(plan.packages==fresh.packages,Invalid);
     const auto same_home=[](const auto& a,const auto& b){return a.size()==b.size()&&std::equal(a.begin(),a.end(),b.begin(),[](const auto& x,const auto& y){return x.storage_id==y.storage_id&&nexus::SameMetaKey(x.key,y.key);});};
     R_UNLESS(same_home(before.home_before,now.home_before)&&same_home(before.home_after,now.home_after),Invalid);
     Session session(p);R_TRY(session.Open(plan.item.target,plan.item.kind==CleanupKind::Placeholder));R_UNLESS(session.generation==plan.item.generation,Invalid);
@@ -555,6 +721,16 @@ Result ApplyGameRemoval(ui::ProgressBox* p,const GameRemovalPlan& plan,GameRemov
             R_TRY(RemovedFileAbsent(session,file));
             ++report.removed;report.bytes+=file.size;R_TRY(logline("REMOVED",HexId(&file.id)));
             p->SetOverallTransfer(report.removed,std::max<size_t>(1,plan.files),"Removing reviewed game files"_nx,true);
+        }
+        for(const auto& pkg:plan.packages){
+            R_TRY(session.Check());
+            ReviewedPackage current;std::set<Id> members;
+            R_TRY(InspectRemovalPackage(session.generation,pkg.path,current,members));R_UNLESS(current==pkg,Invalid);
+            R_TRY(logline("DELETE_PACKAGE",pkg.path));nexus::Client usb;
+            R_TRY(usb.DeleteFileManagerEntry(session.generation,pkg.path,pkg.size,false,pkg.path));
+            nexus::Info info{};const auto absent=usb.Stat(session.generation,pkg.path,info);
+            R_UNLESS(absent==MissingUsb||absent==MAKERESULT(2,1),R_FAILED(absent)?absent:Invalid);
+            ++report.removed;report.bytes+=pkg.size;R_TRY(logline("REMOVED_PACKAGE",pkg.path));
         }
         // Keep the identifying metadata until routing and HOME finish. A
         // stopped operation can be retried even after all NCAs were removed.
@@ -584,6 +760,22 @@ Result ApplyGameRemoval(ui::ProgressBox* p,const GameRemovalPlan& plan,GameRemov
     const auto rc=perform();report.complete=R_SUCCEEDED(rc);
     if(report.complete)report.detail="Removed "_nx+std::to_string(report.removed)+" file(s). Saved progress was kept. "_nx+std::to_string(plan.shared)+" shared file(s) kept."_nx;
     else{(void)logline("STOPPED",std::to_string(rc));report.detail+=" Removed so far: "_nx+std::to_string(report.removed)+" file(s).";}
+    if(report.complete&&plan.item.kind==CleanupKind::Game){
+        std::set<u64> titles;
+        for(const auto& record:now.before.records)if(record.application==plan.item.application)titles.insert(record.key.id);
+        for(const auto& record:now.home_before)titles.insert(record.key.id);
+        const auto tickets=RemoveUnusedGameTickets(p,session,plan.item.application,titles,report);
+        report.tickets_pending=R_FAILED(tickets);
+        if(report.tickets_pending){
+            nexus::Log("delete-game-ticket-check",tickets,plan.item.application);
+            report.ticket_detail="Game removed. Ticket cleanup could not finish. Connect your game drives and open Ticket Manager to check the remaining tickets."_nx;
+        }else{
+            report.ticket_detail="Unused tickets removed: "_nx+std::to_string(report.tickets_removed)+".";
+            if(report.tickets_used)report.ticket_detail+=" Tickets kept for installed or registered content: "_nx+std::to_string(report.tickets_used)+".";
+        }
+        (void)logline("TICKETS",report.ticket_detail);
+        report.detail+=" "+report.ticket_detail;
+    }
     if(report.restart)report.detail+=" Fully restart the Switch before launching or reinstalling USB games."_nx;
     report.detail+=" Report: switch/nexusmanager/cleanup-last.log";return rc;
 
@@ -798,10 +990,10 @@ Result FinishPcReplacement(ui::ProgressBox* p,nexus::Client& usb,const PcRemoval
     changed=retired||imported;
     return 0;
 }
-Result RemovePcTickets(ui::ProgressBox* p,nexus::Client& usb,const PcRemoval& item,const std::set<u64>& titles,const Digest& inventory_stamp){
+Result ValidatePcTicketReceipt(nexus::Client& usb,const PcRemoval& item,const std::set<u64>& titles){
     const auto path=std::string(PcFolder)+"/"+item.filename.substr(0,32)+".rights";
     nexus::Info info{};const auto stat=usb.Stat(item.generation,path,info);
-    if(stat==MissingUsb)return 0; // Older PC versions recorded only content IDs.
+    if(UsbPathMissing(stat))return 0; // Older PC versions recorded only content IDs.
     R_TRY(stat);R_UNLESS(!info.directory&&info.size>=72&&info.size<=72+4096*16,Invalid);
     std::vector<u8> bytes(info.size);
     for(size_t at=0;at<bytes.size();){
@@ -811,33 +1003,8 @@ Result RemovePcTickets(ui::ProgressBox* p,nexus::Client& usb,const PcRemoval& it
     Digest sum{};sha256CalculateHash(sum.data(),bytes.data(),bytes.size()-32);
     std::set<Rights> candidates;
     R_UNLESS(nexus::pc::TicketCandidates(bytes,item.digest,sum,titles,candidates),Invalid);
-    if(candidates.empty())return 0;
-    TicketList present;R_TRY(ReadTickets(p,present));
-    std::erase_if(candidates,[&](const auto& id){return !present.Has(id);});
-    if(candidates.empty())return 0;
-
-    // Take the exception set from matching local NCM records. A receipt on its
-    // own never establishes ownership of an absent NCA or an unused ticket.
-    std::vector<PcRemoval> current;std::set<Id> absent;
-    R_TRY(ListPcRemovals(p,current,nullptr,&absent));
-    R_UNLESS(std::any_of(current.begin(),current.end(),[&](const auto& r){
-        return r.generation==item.generation&&r.digest==item.digest&&r.filename==item.filename;
-    }),Invalid);
-    TicketRemovalState state;std::string detail;
-    R_TRY(TicketInventory(p,state,detail,&absent));
-    R_UNLESS(state.usb&&state.generations[2]==item.generation&&state.stamps[2]==inventory_stamp,Invalid);
-    std::erase_if(candidates,[&](const auto& id){return !UnusedTicket(state,id);});
-    if(candidates.empty())return 0;
-    // TicketInventory already rechecks every storage stamp, ticket list, route
-    // and USB generation after scanning headers. Apply immediately in this task.
-    R_TRY(es::Initialize());ON_SCOPE_EXIT(es::Exit());
-    for(const auto& id:candidates){
-        R_TRY(p->ShouldExitResult());R_TRY(usb.Check(item.generation));R_TRY(nexus::CheckUsbMutationAllowed());
-        FsRightsId rights{};memcpy(&rights,id.data(),16);R_TRY(es::DeleteTicket(rights));
-    }
-    TicketList after;R_TRY(ReadTickets(p,after));
-    for(const auto& id:candidates)R_UNLESS(!after.Has(id),Invalid);
-    nexus::Log("pc-deletion-unused-tickets",0,candidates.size());return 0;
+    // The receipt is advisory. ApplyGameRemoval checks live rights after the content and HOME changes commit.
+    return 0;
 }
 }
 Result FinishPcRemoval(ui::ProgressBox* p,const PcRemoval& item,bool& changed){
@@ -882,7 +1049,7 @@ Result FinishPcRemoval(ui::ProgressBox* p,const PcRemoval& item,bool& changed){
     CleanupItem selected{};selected.kind=CleanupKind::Game;selected.target=Target::Usb;selected.application=item.game;selected.generation=item.generation;
     GameRemovalPlan plan;R_TRY(PreviewGameRemoval(p,selected,plan));
     R_UNLESS(plan.state&&plan.files==0&&plan.records>0&&i.stamp==plan.state->before.stamp,Invalid);
-    if(!removed_titles.empty())R_TRY(RemovePcTickets(p,usb,item,removed_titles,i.stamp));
+    if(!removed_titles.empty())R_TRY(ValidatePcTicketReceipt(usb,item,removed_titles));
     GameRemovalReport report;R_TRY(ApplyGameRemoval(p,plan,report));R_UNLESS(report.complete&&report.removed==0,Invalid);
     changed=true;return 0;
 }
@@ -974,6 +1141,7 @@ Result ApplyCleanupBatch(ui::ProgressBox* p,const CleanupBatchPlan& batch,Cleanu
             if(R_FAILED(checked)||RemovalFingerprint(fresh,batch_games)!=entry.selection){++report.skipped;R_TRY(line("SKIPPED_CHANGED",entry,checked?checked:Invalid));continue;}
             R_TRY(line("APPROVED",entry,0));GameRemovalReport one;
             const auto rc=ApplyGameRemoval(p,fresh,one);report.restart|=one.restart;report.files+=one.removed;report.bytes+=one.bytes;
+            report.tickets_removed+=one.tickets_removed;report.tickets_used+=one.tickets_used;report.tickets_pending+=one.tickets_pending;
             if(R_FAILED(rc)){++report.failed;R_TRY(line("STOPPED",entry,rc));return rc;}
             ++report.removed;if(entry.item.kind==CleanupKind::Game)report.removed_games.push_back(entry.item.application);R_TRY(line("REMOVED",entry,0));
         }
@@ -981,6 +1149,9 @@ Result ApplyCleanupBatch(ui::ProgressBox* p,const CleanupBatchPlan& batch,Cleanu
     };
     const auto rc=run();report.complete=R_SUCCEEDED(rc);
     report.detail="Removed "_nx+std::to_string(report.removed)+" selected item(s). Skipped "_nx+std::to_string(report.skipped)+" that could not be verified or changed since review. Saved progress was kept."_nx;
+    if(report.tickets_removed)report.detail+=" Unused tickets removed: "_nx+std::to_string(report.tickets_removed)+".";
+    if(report.tickets_used)report.detail+=" Tickets kept for installed or registered content: "_nx+std::to_string(report.tickets_used)+".";
+    if(report.tickets_pending)report.detail+=" Open Ticket Manager to finish checking permissions for "_nx+std::to_string(report.tickets_pending)+" game(s)."_nx;
     if(R_FAILED(rc))report.detail+=" Deletion stopped. Review what remains before retrying."_nx;
     if(report.restart)report.detail+=" Fully restart the Switch before launching or reinstalling USB games."_nx;
     report.detail+=" Report: switch/nexusmanager/cleanup-all-last.log";

@@ -19,9 +19,9 @@ Bytes Compress(const Bytes& raw,bool encrypted,Bytes& expected){
     Bytes compressed(ZSTD_compressBound(section.size));const auto size=ZSTD_compress(compressed.data(),compressed.size(),raw.data()+0x4000,section.size,1);assert(!ZSTD_isError(size));
     out.insert(out.end(),compressed.begin(),compressed.begin()+size);return out;
 }
-bool Run(const Bytes& source,const Bytes& expected,const u8* key,size_t chunk,bool edit=false,bool alias=false){
+bool Run(const Bytes& source,const Bytes& expected,const u8* key,size_t chunk,bool edit=false,bool alias=false,bool package_bytes=false){
     Yati y;memcpy(y.keys.header_key,key,32);y.config.ignore_distribution_bit=!edit;
-    ThreadData t;t.entry.size=source.size();t.entry.verified_alias=alias;t.write_size=source.size();t.read_buffer_size=chunk;
+    ThreadData t;t.entry.size=source.size();t.entry.verified_alias=alias;t.entry.package_bytes=package_bytes;t.write_size=source.size();t.read_buffer_size=chunk;
     HarnessSource input{source.data(),source.size(),chunk};HarnessDestination destination;y.source=&input;y.destination=&destination;t.yati=&y;
     assert(!y.readFuncInternal(&t));assert(!y.decompressFuncInternal(&t));assert(t.output.size()==expected.size());
     u8 expected_hash[32],output_hash[32],header_hash[32];sha256CalculateHash(expected_hash,expected.data(),expected.size());
@@ -47,6 +47,9 @@ int main(){
     const auto encrypted=Compress(raw,true,expected);assert(Run(encrypted,expected,key,1024*1024));
     const auto card=Original(key,true);assert(Run(card,card,key,1024*1024,true));
     const auto compressed_card=Compress(card,false,expected);assert(Run(compressed_card,expected,key,1024*1024,true));
+    auto edited=raw;edited.back()^=0x43;
+    const auto modified_ncz=Compress(edited,false,expected);
+    assert(Run(modified_ncz,edited,key,65536,false,false,true));
     const auto alias=Original(key,false,true);assert(Run(alias,alias,key,1024*1024,false,true));
     // Body corruption cannot pass the original complete source digest even
     // though all bytes were reconstructed/written and header proof exists.

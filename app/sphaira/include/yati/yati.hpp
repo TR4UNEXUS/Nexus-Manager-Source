@@ -81,6 +81,7 @@ struct ConfigOverride {
     // NAS installs may finish with size/header checks after streamed source
     // hashing and acknowledged writes. Other installs/imports keep readback.
     bool quick_usb_final_verify{};
+    bool use_package_hashes{}; // Ordinary NSZ installs may carry an older content manifest.
     // Explicit job-local mode: verify every required existing USB NCA before
     // tickets or routing are published. Never create missing game content.
     bool reuse_existing_usb_only{};

@@ -10,6 +10,9 @@
 
 #include "app.hpp"
 #include "nexus/transfer.hpp"
+#include "nexus/wifi_link.hpp"
+#include "nexus/update.hpp"
+#include "ui/menus/extended_tools_menu.hpp"
 #include "nexus/hats.hpp"
 #include "nexus/lifecycle.hpp"
 #include "nexus/problem_reports.hpp"
@@ -1252,6 +1255,15 @@ void App::Poll() {
 }
 
 void App::Update() {
+    if(!App::IsApplet() && nexus::lifecycle::CanPoll()){
+        nexus::wifi::Poll();
+        if(m_widgets.back()->accepts_paired_connection && !m_widgets.back()->ShouldPop() &&
+           nexus::transfer::Active()==nexus::transfer::Mode::Off && nexus::wifi::WantsLibrary()){
+            nexus::updates::StopStartupCheck();
+            App::Push<ui::menu::extended::Menu>(ui::menu::extended::Mode::Transfer,true,true);
+            return;
+        }
+    }
     const bool has_wake_input = m_controller.m_kdown || m_touch_info.is_touching || m_touch_info.is_clicked;
     if (has_wake_input && App::IsScreenToggleEnabled() && App::IsScreenDisabled()) {
         App::SetScreenDisabled(false);

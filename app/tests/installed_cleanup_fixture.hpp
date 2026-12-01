@@ -2,6 +2,7 @@
 // Host platform adapters for the extracted, unmodified production cleanup.
 #include <algorithm>
 #include <array>
+#include "nexus/registration_protocol.hpp"
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -131,6 +132,8 @@ std::string HexId(const void* ptr,size_t size=16){std::string out;const auto* by
 std::string UsbContentPath(const NcmContentId& id){return "/"+HexId(&id.c[0],1);}
 struct TransferProgress{void Finish(unsigned,const std::string&){};};
 // PRODUCTION_STORAGE
+// Use the production CopyReport included by transfer_report.hpp.
+Result RemoveDeletedUsbRouting(ui::ProgressBox*,u64,const std::vector<NcmContentId>&,const std::vector<u64>&){return 0;}
 Result VerifyPair(ui::ProgressBox*,Target,Storage&,Storage&,const NcmContentInfo&){return Fault;}
 // PRODUCTION_META_AND_CLEANUP
 }

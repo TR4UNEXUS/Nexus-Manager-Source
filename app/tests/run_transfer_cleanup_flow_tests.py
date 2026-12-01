@@ -11,6 +11,7 @@ fixture=r'''
 #include <string>
 #include <cassert>
 #include <iostream>
+#include <vector>
 using u64=uint64_t;using Result=uint32_t;
 #define R_TRY(x) do{const auto rc_=(x);if(rc_)return rc_;}while(false)
 #define R_FAILED(x) ((x)!=0)
@@ -19,9 +20,9 @@ namespace fake {Result install{},cleanup{},cancel{},finished{};size_t installed=
 namespace fs{using FsPath=std::string;}
 namespace sphaira {
 namespace yati {struct InstallOutcome{size_t installed_records{},skipped_records{};};}
-namespace ui {struct ProgressBox{Result ShouldExitResult(){return fake::cancel;}void NewTransfer(const char*){};};enum class ProgressBoxOption{TransferLog};}
+namespace ui {struct ProgressBox{Result ShouldExitResult(){return fake::cancel;}void NewTransfer(const char*){} void SetImageDataConst(const std::vector<uint8_t>& data){assert(data==std::vector<uint8_t>{42});}};enum class ProgressBoxOption{TransferLog};}
 struct App {
- template<class Box,class Work,class Done>static void Push(int,const char*,const std::string&,Work work,Done done,ui::ProgressBoxOption){Box p;done(work(&p));}
+ template<class Box,class Work,class Done>static void Push(int,const char*,const std::string& title,Work work,Done done,ui::ProgressBoxOption){assert(title=="Demo game");Box p;done(work(&p));}
  static void Notify(const char*){++fake::notified;}
  static void PushErrorBox(Result,const char*){++fake::errors;}
 };
@@ -31,7 +32,7 @@ enum class Target{Sd,Usb};namespace install{struct Diagnostic{};}
 void Log(const char*,Result,u64){}
 namespace transfer {
 struct FtpStream {static constexpr Result Aborted=90;Result result=99;void Complete(Result rc){result=rc;}};
-struct InstallJob{bool usb{};u64 generation{},size{};std::string path;std::shared_ptr<FtpStream> stream;u64 upload_id{};};
+struct InstallJob{bool usb{};u64 generation{},size{};std::string path;std::shared_ptr<FtpStream> stream;u64 upload_id{};std::string display_name;std::vector<uint8_t> icon;};
 InstallJob next;
 std::atomic<sphaira::ui::ProgressBox*> progress{};
 bool TakeInstall(InstallJob& out){if(!fake::queued)return false;fake::queued=false;out=next;return true;}
@@ -53,7 +54,7 @@ int main(){using namespace nexus::transfer;
  for(int test=0;test<9;++test){
   fake::install=fake::cleanup=fake::cancel=0;fake::finished=999;fake::installed=1;fake::skipped=0;
   fake::deleted=fake::notified=fake::errors=fake::calls=0;fake::queued=true;fake::source_closed=fake::cancel_after=false;
-  next={false,0,7,"/switch/nexusmanager/transfers/install/game.nsp",{},7};
+  next={false,0,7,"/switch/nexusmanager/transfers/install/game.nsp",{},7,"Demo game",{42}};
   if(test==1)fake::install=44;
   if(test==2)fake::skipped=1;
   if(test==3)fake::installed=0;

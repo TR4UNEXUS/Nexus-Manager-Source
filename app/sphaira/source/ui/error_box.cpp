@@ -212,7 +212,8 @@ const char* SimpleReason(Result code) {
     case Result_FsStdioFailedToWrite: case Result_FsStdioFailedToFlush: return "The app could not finish saving to the drive. Keep it connected; the operation may be incomplete. Check free space and write protection."_nx;
     case Result_NspInvalidHeader: case Result_XciInvalidHeader: case Result_NspBadMagic: case Result_XciBadMagic: return "This install file is incomplete or is not a supported package. Check the original file before retrying."_nx;
     case Result_NroBadMagic: case Result_NroBadSize: return "This homebrew app file is incomplete or is not a supported NRO. Check the original file before retrying."_nx;
-    case Result_YatiInvalidNcaSha256: case Result_NcaFailedNcaHeaderHashVerify: return "A file did not pass verification. Do not ignore this check. Check the source file and drive connection before retrying."_nx;
+    case Result_YatiInvalidNcaSha256: return "Game data is incomplete, has an unexpected size, or differs from the bytes expected for this operation. Check the install details for the affected file."_nx;
+    case Result_NcaFailedNcaHeaderHashVerify: return "The game content header failed its signature check."_nx;
     case Result_KeyMissingNcaKeyArea: case Result_KeyMissingTitleKek: case Result_KeyMissingMasterKey: return "The app is missing information needed to read this content. Check your private setup and original game installation. Never share keys in a support log."_nx;
     default: return nullptr;
     }

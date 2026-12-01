@@ -24,6 +24,14 @@ int main(){
     for(auto p:{"/","/switch","/atmosphere","/atmosphere/contents","/atmosphere/contents/010000000000000d","/atmosphere/package3","/bootloader","/nintendo","/registered","/switch/nexusmanager","/switch/a/../b","/switch/a\\b","/nexus-port-manager/a"})assert(!Root(p));
     assert(DefaultRoot("/switch/port/runtime/app.nro")=="/switch/port");
     assert(DefaultRoot("/switch/app.nro")=="/switch/app.nro");
+    assert(NroRemovalTarget("/switch/recvx/recvx.nro",true)=="/switch/recvx");
+    assert(NroRemovalTarget("/switch/Homebrew.NRO",false)=="/switch/Homebrew.NRO");
+    for(auto path:{"/switch/app.nro","/SWITCH/app.nro","/switch/PC Ports/app.nro","/switch/p/../app.nro","/switch/nexusmanager/app.nro","/switch/.overlays/app.nro","/switch"})
+        assert(NroRemovalTarget(path,true).empty());
+    files::Snapshot snapshot;snapshot.root="/switch/recvx";snapshot.entries={{"",0,true},{"/recvx.nro",256,false}};
+    assert(OnlySelectedNro(snapshot,"/switch/recvx/recvx.nro"));
+    snapshot.entries.push_back({"/extra/tool.NRO",42,false});
+    assert(!OnlySelectedNro(snapshot,"/switch/recvx/recvx.nro"));
     assert(ArchivePath("switch/port/data/test.bin","/switch/port")=="data/test.bin");
     assert(ArchivePath("atmosphere/contents/0100b00b51230000/romfs/a","/atmosphere/contents/0100b00b51230000")=="romfs/a");
     for(auto p:{"../a","/absolute","a/../../b","a\\b","a:stream","switch/another/a","atmosphere/package3"})assert(ArchivePath(p,"/switch/port").empty());

@@ -3,6 +3,7 @@
 #include <memory>
 #include "app.hpp"
 #include "nexus/transfer.hpp"
+#include "nexus/wifi_link.hpp"
 #include "log.hpp"
 #include "owo.hpp"
 #include "ui/menus/main_menu.hpp"
@@ -46,6 +47,7 @@ int main(int argc, char** argv) {
     nexus::power::Stop();
     nexus::updates::StopStartupCheck();
     nexus::transfer::Stop();
+    nexus::wifi::Shutdown();
     nexus::lifecycle::BeginShutdown();
     nexus::startup::BeginShutdown();
     nexusWatchdogArm(30ULL*1000*1000*1000); // protected operations inhibit exit

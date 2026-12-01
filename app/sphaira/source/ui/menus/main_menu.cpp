@@ -7,6 +7,7 @@
 namespace sphaira::ui::menu::main {
 auto GetMenuMenuEntries() -> std::span<const MiscMenuEntry> { return {}; }
 MainMenu::MainMenu() {
+    accepts_paired_connection=true;
     // One fixed workspace. Old 0.1 config entries cannot reopen Sphaira tools.
     m_menu=std::make_unique<nexusmenu::Menu>(MenuFlag_Tab);
     m_menu->SetAction(Button::START,Action{"Exit"_nx,App::Exit});

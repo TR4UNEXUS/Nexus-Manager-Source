@@ -25,6 +25,7 @@ public:
     auto OnFocusGained() noexcept -> void override;
     auto OnFocusLost() noexcept -> void override;
 
+    void ShowDescriptionInRow(){m_inline_description=true;}
     void DrawEntry(NVGcontext* vg, Theme* theme, const std::string& left, const std::string& right, bool use_selected);
 
     void Depends(const DependsCallback& callback, const std::string& depends_info, const DependsClickCallback& depends_click = {}) {
@@ -72,6 +73,7 @@ protected:
     const std::string m_title;
 
 private:
+    bool m_inline_description{};
     const std::string m_info;
     std::string m_depends_info{};
     DependsCallback m_depends_callback{};

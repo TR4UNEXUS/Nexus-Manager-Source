@@ -31,12 +31,12 @@ void Body(std::ostringstream& s,Rect r,unsigned size,const char* text){
     s<<"</div></foreignObject>";
 }
 void DrawCard(std::ostringstream& s,Rect r,bool selected=false,bool compact=false){
-    s<<"<rect x='"<<r.x<<"' y='"<<r.y<<"' width='"<<r.w<<"' height='"<<r.h<<"' rx='"<<(compact?10:18)
-     <<"' fill='"<<(selected?"#1d2b46":"#141e32")<<"' stroke='"<<(selected?"#6e9df4":"#2c3a54")<<"' stroke-width='"<<(selected?2:1)<<"'/>";
+    s<<"<rect x='"<<r.x<<"' y='"<<r.y<<"' width='"<<r.w<<"' height='"<<r.h<<"' rx='"<<(compact?9:12)
+     <<"' fill='"<<(selected?"url(#selected)":"#141b2c")<<"' stroke='"<<(selected?"#72c7ff":"#33405c")<<"' stroke-width='"<<(selected?2:1)<<"'/>";
 }
 void Icon(std::ostringstream& s,MenuIcon icon,float x,float y,float size,const char* colour="#6e9df4"){
     SvgPainter p;PaintIcon(p,icon);assert(p.primitives>0);
-    s<<"<g transform='translate("<<x<<","<<y<<") scale("<<size/96<<")' fill='none' stroke='"<<colour<<"' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'>"<<p.xml.str()<<"</g>";
+    s<<"<g transform='translate("<<x<<","<<y<<") scale("<<size/96<<")' fill='none' stroke='"<<colour<<"' stroke-width='"<<(icon==MenuIcon::HomeLibrary||icon==MenuIcon::HomeInstall||icon==MenuIcon::FileManager||icon==MenuIcon::MorePc||icon==MenuIcon::More?6:3.2)<<"' stroke-linecap='round' stroke-linejoin='round'>"<<p.xml.str()<<"</g>";
 }
 struct FooterAction {const char* symbol;const char* label;float label_width;};
 void Footer(std::ostringstream& s,std::initializer_list<FooterAction> actions){
@@ -59,14 +59,15 @@ std::string Base64(const std::string& input){
     while(output.size()%4)output+='=';return output;
 }
 std::ostringstream Base(const std::string& background){
-    std::ostringstream s;s<<"<svg xmlns='http://www.w3.org/2000/svg' width='1280' height='720'><defs><linearGradient id='page' x2='1' y2='1'><stop stop-color='#060c1a'/><stop offset='1' stop-color='#101124'/></linearGradient></defs><rect width='1280' height='720' fill='url(#page)'/>";
-    s<<"<rect width='1280' height='100' fill='#09101f' fill-opacity='.957'/><path d='M54 98H1226' stroke='#2c3a54'/><g font-family='Arial,sans-serif'>";
+    std::ostringstream s;s<<"<svg xmlns='http://www.w3.org/2000/svg' width='1280' height='720'><defs><linearGradient id='selected'><stop stop-color='#29456d'/><stop offset='1' stop-color='#332a59'/></linearGradient></defs><rect width='1280' height='720' fill='#0f1320'/>";
+    for(int i=0;i<4;++i)s<<"<path transform='translate("<<392+19*i<<" 0)' d='M0 86L68 48H91L151 14' stroke='#7b85ff' opacity='"<<(64-10*i)/255.0<<"' fill='none'/>";
+    s<<"<path d='M54 98H1226' stroke='#33405c'/><g font-family='Arial,sans-serif'>";
     s<<"<image x='54' y='24' width='48' height='48' href='data:image/jpeg;base64,"<<background<<"'/>";
-    Text(s,118,26,26,"NEXUS MANAGER");Text(s,119,65,15,"v0.2.22");
+    Text(s,118,26,26,"Nexus Manager");Text(s,119,65,15,"v0.2.61");
     const char* names[]={"SD card","Console","USB"};const char* sizes[]={"32.4 GB free","18.6 GB free","402.1 GB free"};
-    const char* accents[]={"#6e9df4","#9a83e3","#6e9df4"};
+    const char* accents[]={"#72c7ff","#b997ff","#72c7ff"};
     for(unsigned i=0;i<3;++i){const float x=600+210*i;Text(s,x+14,25,15,names[i]);Text(s,x+14,47,17,sizes[i]);s<<"<rect x='"<<x+14<<"' y='74' width='170' height='4' rx='2' fill='#2c3a54'/><rect x='"<<x+14<<"' y='74' width='"<<(i==0?118:i==1?71:34)<<"' height='4' rx='2' fill='"<<accents[i]<<"'/>";}
-    s<<"<rect y='653' width='1280' height='67' fill='#09101f' fill-opacity='.957'/><path d='M54 653H1226' stroke='#2c3a54'/>";
+    s<<"<rect y='653' width='1280' height='67' fill='#0f1320'/><path d='M54 653H1226' stroke='#33405c'/>";
     return s;
 }
 int main(int argc,char** argv){
@@ -78,12 +79,13 @@ int main(int argc,char** argv){
     const std::string bytes{std::istreambuf_iterator<char>(input),{}};assert(bytes.size()>8 && (unsigned char)bytes[0]==0xff && (unsigned char)bytes[1]==0xd8);const auto background=Base64(bytes);
     auto home=Base(background);
     Text(home,54,128,28,"Manage your games");Text(home,54,170,18,"Install, move and organise in one place.");
-    const char* names[]={"Installed games","Install games","File manager","Cleanup","SMB / NFS","More"};
-    const char* descriptions[]={"Move, copy or delete games.\nKeep your saved progress.","Install from SD, USB\nor your network.","Browse and organise files\nacross your drives.","Review unused game files\nand unfinished installs.","Find your NAS or PC.\nConnect once, browse anytime.","Saves, apps, game mods\nand helpful tools."};
-    const MenuIcon icons[]={MenuIcon::HomeLibrary,MenuIcon::HomeInstall,MenuIcon::FileManager,MenuIcon::Cleanup,MenuIcon::MorePc,MenuIcon::More};
-    for(size_t i=0;i<HomeCount;++i){const auto r=HomeCard(i);DrawCard(home,r,i==0);Icon(home,icons[i],r.x+22,r.y+20,42,i%2?"#9a83e3":"#6e9df4");Text(home,r.x+80,r.y+28,24,names[i]);Body(home,{r.x+22,r.y+86,r.w-44,64},18,descriptions[i]);}
+    const char* names[]={"Installed games","Install games","File manager","Library &amp; storage","Network drives","More"};
+    const char* descriptions[]={"Move, copy or delete games.\nKeep your saved progress.","Install from SD, USB\nor your network.","Browse and organise files\nacross your drives.","USB space, tickets, ports\nand cleanup.","Browse SMB or NFS shares\non your network.","Saves, apps, game mods\nand helpful tools."};
+    const MenuIcon icons[]={MenuIcon::HomeLibrary,MenuIcon::HomeInstall,MenuIcon::FileManager,MenuIcon::Usb,MenuIcon::MorePc,MenuIcon::More};
+    const char* tints[]={"#72c7ff","#8ba2ff","#86d5e3","#b997ff","#86d5e3","#b997ff"};
+    for(size_t i=0;i<HomeCount;++i){const auto r=HomeCard(i);DrawCard(home,r,i==0);Icon(home,icons[i],r.x+22,r.y+20,42,tints[i]);if(!i)home<<"<rect x=\'"<<r.x+80<<"\' y=\'"<<r.y+64<<"\' width=\'34\' height=\'3\' rx=\'1.5\' fill=\'#72c7ff\'/>";Text(home,r.x+80,r.y+28,24,names[i]);Body(home,{r.x+22,r.y+86,r.w-44,64},18,descriptions[i]);}
 
-    Text(home,50,673,15,"Home");Footer(home,{{"A","Open",48},{"+","Exit",34},{"&#8722;","Options",69}});home<<"</g></svg>";
+    Text(home,50,673,15,"Home");Footer(home,{{"A","Open",48},{"+","Exit",34},{"&#8722;","Language",86}});home<<"</g></svg>";
     auto library=Base(background);DrawCard(library,{42,106,1196,533});Text(library,54,116,28,"Installed games");
     DrawCard(library,{850,110,376,46},false,true);Text(library,915,124,20,"R   Repair USB games");Text(library,690,123,18,"Page 1 / 2");
     const char* titles[]={"Left 4 Dead","A game with a longer title","Adventure Collection","Puzzle World","Racing Championship","My homebrew app"};

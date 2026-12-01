@@ -10,6 +10,7 @@
 #include <map>
 #include <set>
 #include <atomic>
+namespace sphaira::nexusapp::exchange {struct Request;}
 namespace sphaira::ui {class Sidebar;}
 namespace sphaira::ui::menu::nexusmenu {
 struct Menu final : MenuBase {
@@ -109,7 +110,13 @@ private:
     void ActivateMore();
     void PortTransferOptions(const nexusapp::Game&,bool move);
     void RefreshBadges();
+    void ReviewPcRequests();
+    void ReviewPcRequest(const nexusapp::exchange::Request&);
+    void TicketManager();
+    void TicketPage(std::shared_ptr<nexusapp::TicketLibrary>,size_t);
+    void UsbOverview();
     void CleanupTargets();
+    void CleanupStorageOptions();
     void Updates();
     void ShowLanguagePicker();
     void CheckForUpdates();

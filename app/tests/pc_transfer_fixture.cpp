@@ -1,6 +1,17 @@
 #include "nexus/transfer_policy.hpp"
 #include "nexus/transfer_activity.hpp"
 #include "nexus/ftp_stream.hpp"
+#include "nexus/wifi_link.hpp"
+#include "nexus/badge_format.hpp"
+#include "nexus/paired_removal.hpp"
+#include "nexus/direct_play_request.hpp"
+#include "nexus/file_manager_core.hpp"
+#include <openssl/sha.h>
+#include <optional>
+#include <dirent.h>
+#include <fstream>
+template<class Fn> struct FinalAction {Fn fn;~FinalAction(){fn();}};
+#define ON_SCOPE_EXIT(body) FinalAction cleanup{[&](){body;}}
 #include <future>
 #include <algorithm>
 #include <atomic>
@@ -19,6 +30,11 @@
 #include <vector>
 #include <thread>
 using u8=uint8_t;using u32=uint32_t;using u64=uint64_t;using s64=int64_t;using Result=u32;
+struct Sha256Context {std::vector<u8> bytes;};
+void sha256ContextCreate(Sha256Context* c){c->bytes.clear();}
+void sha256ContextUpdate(Sha256Context* c,const void* p,size_t n){auto data=static_cast<const u8*>(p);c->bytes.insert(c->bytes.end(),data,data+n);}
+void sha256ContextGetHash(Sha256Context* c,u8* out){SHA256(c->bytes.data(),c->bytes.size(),out);}
+void randomGet(void* p,size_t n){std::memset(p,7,n);}
 #define MAKERESULT(m,d) (u32((d)*512+(m)))
 #define R_TRY(x) do{const Result rc_=(x);if(rc_)return rc_;}while(false)
 #define R_UNLESS(c,r) do{if(!(c))return r;}while(false)
@@ -31,6 +47,17 @@ struct FsDirectoryEntry {char name[769]{};FsDirEntryType type{};s64 file_size{};
 struct FsFileSystem {};
 struct FsFile {std::string path;bool live{};};
 struct FsDir {std::vector<FsDirectoryEntry> entries;size_t pos{};bool live{};};
+namespace sphaira::nexusapp::exchange {
+enum class CleanupKind{Game,Ticket};enum class Target{Sd,Internal,Usb};
+struct CleanupItem{CleanupKind kind=CleanupKind::Game;Target target=Target::Sd;u64 application=1234,generation=0;std::string name{};};
+struct MockPort{std::string name;bool usb{};};
+struct Request{std::string filename;CleanupItem item;std::shared_ptr<const MockPort> nro{};};
+std::map<std::string,std::shared_ptr<const MockPort>> offered_nros;
+PairedRemoval<CleanupItem> paired_removal;
+constexpr char Inbox[]=".";std::string session="abc";std::map<std::string,CleanupItem> offered{{"game",{}}};
+std::mutex review_mutex;std::optional<Request> wifi_review;
+// REVIEW_PRODUCTION
+}
 namespace fake {
 constexpr Result MissingSd=MAKERESULT(2,1),MissingUsb=MAKERESULT(140,205),Io=99,Changed=98;
 struct Disk {std::map<std::string,std::vector<u8>> files;std::set<std::string> dirs{"/","/switch","/switch/nexusmanager","/switch/nexusmanager/transfers","/switch/nexusmanager/transfers/install"};size_t reads{},writes{},renames{},flushes{},creates{};};
@@ -81,13 +108,18 @@ struct Client {
  Result Write(u64 g,const std::string& p,s64 o,const void* b,u64 n){R_TRY(Check(g));return fake::Write(fake::usb,p,o,b,n);}
  Result Read(u64 g,const std::string& p,s64 o,void* b,u64 n,u64& got){R_TRY(Check(g));return fake::Read(fake::usb,p,o,b,n,&got);}
  Result DeleteInstallTemporary(u64 g,const std::string& p,u64 size){R_TRY(Check(g));if(fake::fail_delete)return fake::Io;Info info{};R_TRY(Stat(g,p,info));R_UNLESS(nexus::transfer::TemporaryInstallPath(p)&&!info.directory&&size&&info.size==size,fake::Io);fake::usb.files.erase(p);return 0;}
+ Result DeleteFileManagerEntry(u64 g,const std::string& p,u64 size,bool directory,const std::string& root){R_TRY(Check(g));Info i{};R_TRY(Stat(g,p,i));R_UNLESS(!directory&&!i.directory&&i.size==size&&p==root&&files::StagePath(p),fake::Io);fake::usb.files.erase(p);return 0;}
  Result RenameNew(u64 g,const std::string& a,const std::string& b){R_TRY(Check(g));return fake::Rename(fake::usb,a,b);}
  Result Flush(u64 g){R_TRY(Check(g));++fake::usb.flushes;return fake::fail_flush?fake::Io:0;}
  Result List(u64 g,const std::string& p,std::vector<Entry>& out){R_TRY(Check(g));for(const auto& e:fake::Entries(fake::usb,p)){Entry item;snprintf(item.name,sizeof(item.name),"%s",e.name);item.size=e.file_size;item.directory=e.type==FsDirEntryType_Dir;out.push_back(item);}return 0;}
 };
+namespace directupload {
+struct Link {std::string folder;u64 family{},generation{};};
+// DIRECT_UPLOAD_PRODUCTION
+}
 namespace transfer {
-enum class Mode {Off,Cable,Ftp};
-struct InstallJob {bool usb{};u64 generation{},size{};std::string path;std::shared_ptr<FtpStream> stream;u64 upload_id{};};
+enum class Mode {Off,Cable,Ftp,PairedWifi};
+struct InstallJob {bool usb{};u64 generation{},size{};std::string path;std::shared_ptr<FtpStream> stream;u64 upload_id{};std::string display_name{};std::vector<u8> icon{};};
 // AREA_PRODUCTION
 std::vector<std::shared_ptr<Area>> areas;
 enum FtpVfsOpenMode {FtpVfsOpenMode_READ,FtpVfsOpenMode_WRITE,FtpVfsOpenMode_APPEND};
@@ -194,7 +226,118 @@ void CleanupTests(){
  for(const auto* p:{"/games/a.nsp","/switch/nexusmanager/transfers/install","/switch/nexusmanager/transfers/install/a.partial","/switch/nexusmanager/transfers/install/a/../a.nsp"})assert(!TemporaryInstallPath(p));
  std::cout<<"Successful staged cleanup, ownership, stale media, failures, unrelated files and raw FTP staging guards passed\n";
 }
-int main(){CleanupTests();
+static void PairedInstallAndReview(){
+    Reset();areas.push_back(std::make_shared<Area>(Use::InstallUsb,42));
+    installFailed=true;
+    const std::string name="Trails in the Sky 2nd Chapter";
+    std::string upload(6,0);upload[0]=char(name.size());upload+=name;upload+="GAME";
+    size_t pos=0;std::string reply;
+    auto sender=std::async(std::launch::async,[&]{
+        return PairedTransfer("GAMECARD","Trails in the Sky 2nd Chapter [01007A2027548000][v0] (18.46 GB).nsz",4,
+            [&](void* out,size_t n){n=std::min({n,size_t(2),upload.size()-pos});memcpy(out,upload.data()+pos,n);pos+=n;return int(n);},
+            [&](const void* data,size_t n){reply.append(static_cast<const char*>(data),n);return true;});
+    });
+    InstallJob job;
+    for(unsigned i=0;i<1000&&!TakeInstall(job);++i)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    assert(job.stream&&job.display_name==name&&job.size==4&&job.generation==42);
+    char bytes[8]{};uint64_t got=0;
+    assert(!job.stream->Read(bytes,4,got,[]{return 0;})&&got>0);
+    size_t total=got;
+    while(total<4){assert(!job.stream->Read(bytes+total,4-total,got,[]{return 0;})&&got);total+=got;}
+    assert(!job.stream->Read(bytes+4,1,got,[]{return 0;})&&!got);
+    assert(std::string(bytes,4)=="GAME");job.stream->Complete(0);
+    assert(sender.get()&&reply=="CARD1\nREADY\nOK\n"&&fake::sd.files.empty()&&fake::usb.files.empty());
+    FinishInstall(0);
+    using namespace sphaira::nexusapp::exchange;
+    std::string file="r-"+std::string(32,'a')+".request";
+    assert(!ValidateWifiRequest(file));{std::ofstream out(file);out<<"other\tgame\n";}assert(!ValidateWifiRequest(file));
+    {std::ofstream out(file);out<<"abc\tbad-key\n";}assert(!ValidateWifiRequest(file));
+    {std::ofstream out(file);out<<"abc\tgame\n";}auto request=ValidateWifiRequest(file);assert(request);
+    QueueWifiReview(*request);assert(WifiReviewPending()&&TakeWifiReview()->item.application==1234&&!WifiReviewPending());
+    offered_nros["nro:0:file"]=std::make_shared<MockPort>(MockPort{"Demo",true});
+    {std::ofstream out(file);out<<"abc\tnro:0:file\n";}assert(ValidateWifiRequest(file)->nro==offered_nros.at("nro:0:file"));
+    for(auto id:{"nro:0:folder","/switch","/switch/demo.nro"}){std::ofstream(file)<<"abc\t"<<id<<"\n";assert(!ValidateWifiRequest(file));}
+    std::remove(file.c_str());
+}
+static void PairedGameRemoval(){
+    using namespace sphaira::nexusapp::exchange;
+    const auto valid=std::string(32,'a');
+    session=valid;
+    mode=Mode::PairedWifi;
+    auto call=[](std::string_view op,const std::string& path){
+        std::string reply;
+        const bool ok=PairedTransfer(op,path,0,[](void*,size_t){return 0;},[&](const void* bytes,size_t n){
+            reply.append(static_cast<const char*>(bytes),n);return true;
+        });
+        return ok?reply:"ERR";
+    };
+    for(int i=0;i<3;++i){
+        auto target=static_cast<Target>(i);
+        auto key="game:"+std::to_string(i)+":0100000000010000";
+        auto nonce=std::string(32,char('a'+i));
+        offered[key]={CleanupKind::Game,target,0x0100000000010000ULL,i==2?42u:0u};
+        auto path=nonce+"/"+valid+"/"+key;
+        assert(call("REMOVEGAME",nonce+"/"+std::string(32,'0')+"/"+key)=="ERR");
+        assert(call("REMOVEGAME",nonce+"/"+valid+"/ticket:bad")=="ERR");
+        if(i==2){offered[key].generation=0;assert(call("REMOVEGAME",path)=="ERR");offered[key].generation=42;}
+        installBusy=true;
+        assert(call("REMOVEGAME",path)=="BUSY\n" && !PairedRemovalBusy());
+        installBusy=false;jobs.emplace_back();
+        assert(call("REMOVEGAME",path)=="BUSY\n" && !PairedRemovalBusy());
+        jobs.clear();
+        assert(call("REMOVEGAME",path)=="ACCEPTED\n");
+        assert(call("REMOVESTATUS",nonce)=="PENDING\n"&&call("REMOVESTATUS",std::string(32,'f'))=="UNKNOWN\n");
+        assert(call("REMOVEGAME",path)=="ERR"&&call("LIB","library.tsv")=="ERR");
+        const auto selected=TakePairedRemoval();
+        assert(selected && selected->target==target && selected->application==0x0100000000010000ULL && !TakePairedRemoval());
+        CancelPendingRemoval();assert(PairedRemovalBusy());
+        FinishPairedRemoval(i==1?"STOPPED 00000042":"DONE");
+        assert(call("REMOVESTATUS",nonce)==(i==1?"STOPPED 00000042\n":"DONE\n"));
+        assert(call("REMOVEGAME",path)=="ERR");
+    }
+    auto key="game:0:selected";auto n=std::string(32,'d');auto path=n+"/"+valid+"/"+key;
+    offered[key]={CleanupKind::Game,Target::Sd,0x05004e584d470000ULL,0};assert(call("REMOVEGAME",path)=="ERR");
+    offered[key].application=123;assert(call("REMOVEGAME",path)=="ACCEPTED\n");
+    CancelPendingRemoval();assert(!TakePairedRemoval()&&call("REMOVESTATUS",n)=="CANCELLED\n");
+    std::cout<<"Paired game removal: SD/internal/USB selection, receipt, stale sessions, duplicate and cancelled commands passed\n";
+}
+static void DirectPlayUploads(){
+    Reset();mode=Mode::PairedWifi;pairedUsbGeneration=42;
+    const std::string folder="0100123400000000/Example [0100123400000000]/";
+    const std::string item="0100123400000000 [v0].nsp",bytes="GAME",nonce(32,'b');
+    const std::string dest="/Games/Example [0100123400000000]/"+item;
+    u8 digest[32];SHA256(reinterpret_cast<const u8*>(bytes.data()),bytes.size(),digest);
+    const auto path=folder+nexus::directupload::Hex(digest,32)+"/"+item;
+    auto call=[&](std::string op,std::string name,u64 size,std::string payload){
+        size_t pos{};std::string reply;
+        bool ok=PairedTransfer(op,name,size,[&](void* b,size_t n){n=std::min(n,payload.size()-pos);memcpy(b,payload.data()+pos,n);pos+=n;return int(n);},
+            [&](const void* b,size_t n){reply.append(static_cast<const char*>(b),n);return true;});
+        return ok?reply:"ERR";
+    };
+    assert(call("DIRECTFILE",path,4,"GA")=="ERR" && fake::usb.files.empty());
+    assert(call("DIRECTFILE",path,4,"FAIL")=="READY\nHASH\n" && fake::usb.files.empty());
+    assert(call("DIRECTFILE",path,4,"GAME")=="READY\nOK\n" && fake::usb.files.size()==1);
+    assert(call("DIRECTFILE",path,4,"")=="CHECKING\nOK\n");
+    fake::usb.files.at(dest)[2]='X';
+    assert(call("DIRECTFILE",path,4,"")=="CHECKING\nCONFLICT\n"&&fake::usb.files.at(dest)[2]=='X');
+    assert(call("DIRECTFILE",path+"/../else",4,"GAME")=="ERR");
+    assert(call("DIRECTLINK",folder+nonce,0,"")=="ACCEPTED\n"&&call("DIRECTSTATUS",nonce,0,"")=="PENDING\n");
+    auto link=nexus::directupload::links.Take();assert(link&&link->generation==42&&link->family==0x0100123400000000ULL);
+    nexus::directupload::links.Finish("DONE");assert(call("DIRECTSTATUS",nonce,0,"")=="DONE\n");
+    areas.push_back(std::make_shared<Area>(Use::InstallUsb,42));fake::mounted=false;
+    assert(call("GAME","demo.nsz",4,"GAME")=="USB-CHANGED\n");
+    std::cout<<"Direct uploads passed for committed, interrupted, conflicting and retried transfers, HOME receipts and unavailable media\n";
+}
+int main(){DirectPlayUploads();PairedInstallAndReview();PairedGameRemoval();CleanupTests();
+ Reset();areas.push_back(std::make_shared<Area>(Use::PortsSd,0));
+ std::string replies;auto send=[&](const void* b,size_t n){replies.append(static_cast<const char*>(b),n);return true;};
+ auto read=[](void* b,size_t n){memset(b,0x41,n);return int(n);};
+ assert(PairedTransfer("MKSD","Example",0,read,send));
+ assert(PairedTransfer("PORTSD","Example/main.nro",4,read,send));
+ assert(replies=="OK\nREADY\nOK\n");
+ assert(!PairedTransfer("PORTSD","../other/main.nro",1,read,send));
+ assert(!PairedTransfer("DELETE","Example/main.nro",0,read,send));
+ assert(!PairedTransfer("LIB","unexpected",0,read,send));
  StreamingTests();
  for(auto use:{Use::InstallSd,Use::InstallUsb}){
   Reset();areas.push_back(std::make_shared<Area>(use,use==Use::InstallUsb?42:0));

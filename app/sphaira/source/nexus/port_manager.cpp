@@ -38,14 +38,14 @@ public:
     Disk(ui::ProgressBox* p,bool u,u64 g):progress(p),is_usb(u),gen(g){}
     ~Disk(){if(opened)fsDeviceOperatorClose(&device);}
     Result Open(){
-        std::vector<nexusapp::Item> ignored;u64 current{};R_TRY(nexusfiles::ListFiles(progress,is_usb,"/",ignored,current));
+        u64 current{};R_TRY(nexusfiles::VolumeGeneration(progress,is_usb,current));
         R_UNLESS(!gen||gen==current,Bad);gen=current;
         Result rc{};const auto state=nexus::Detect(rc);R_UNLESS(state!=nexus::Provider::Unknown,R_FAILED(rc)?rc:Bad);provider=state==nexus::Provider::Present;
         if(!is_usb){R_TRY(sd.GetFsOpenResult());R_TRY(fsOpenDeviceOperator(&device));opened=true;R_TRY(fsDeviceOperatorGetSdCardCid(&device,cid.data(),cid.size(),cid.size()));}
         return Check();
     }
     Result Check(){
-        if(progress)R_TRY(progress->ShouldExitResult());R_UNLESS(nexus::lifecycle::CanPoll()&&nexus::transfer::Active()==nexus::transfer::Mode::Off,nexus::Unavailable);
+        if(progress)R_TRY(progress->ShouldExitResult());R_UNLESS(nexus::lifecycle::CanPoll()&&nexus::transfer::LibraryStorageAvailable(),nexus::Unavailable);
         if(is_usb)R_TRY(usb.Check(gen));
         if(provider){NexusVsdStatus s{};R_TRY(usb.VirtualSdStatus(s));R_UNLESS(!(s.flags&(NEXUS_VSD_ACTIVE|NEXUS_VSD_ARMED)),nexus::Unavailable);}
         if(opened){std::array<u8,16> now{};R_TRY(fsDeviceOperatorGetSdCardCid(&device,now.data(),now.size(),now.size()));R_UNLESS(now==cid,nexus::Unavailable);}
@@ -54,7 +54,7 @@ public:
     Result Mutation(){R_TRY(Check());return is_usb?nexus::CheckUsbMutationAllowed():0;}
     Result Stat(const std::string& path,Info& info){
         info={};R_UNLESS(f::Canonical(path),Bad);R_TRY(Check());
-        if(is_usb){nexus::Info i{};auto rc=usb.Stat(gen,path,i);if(rc==MAKERESULT(140,205))return 0;R_TRY(rc);info={true,bool(i.directory),i.directory?0:i.size};}
+        if(is_usb){nexus::Info i{};auto rc=usb.Stat(gen,path,i);if(rc==MAKERESULT(140,205)||rc==MAKERESULT(2,1))return 0;R_TRY(rc);info={true,bool(i.directory),i.directory?0:i.size};}
         else {FsDirEntryType type{};auto rc=sd.GetEntryType(path,&type);if(rc==Missing)return 0;R_TRY(rc);R_UNLESS(type==FsDirEntryType_File||type==FsDirEntryType_Dir,Bad);info={true,type==FsDirEntryType_Dir,0};
             if(!info.directory){fs::File file;R_TRY(sd.OpenFile(path,FsOpenMode_Read,&file));s64 size{};R_TRY(file.GetSize(&size));R_UNLESS(size>=0,Bad);info.size=size;}}
         return 0;
@@ -136,8 +136,18 @@ Result Scan(ui::ProgressBox* p,bool usb,std::vector<Port>& ports,std::string& de
     ports.clear();Disk disk(p,usb,0);R_TRY(disk.Open());std::vector<nexusapp::Game> installed;R_TRY(nexusapp::ScanGames(p,installed));std::set<u64> titles;for(const auto& g:installed)titles.insert(g.id);
     std::vector<std::pair<std::string,unsigned>> pending{{"/switch",0}};std::set<std::string> paths;size_t seen{};
     for(size_t at=0;at<pending.size();++at){const auto [path,depth]=pending[at];Info info;R_TRY(disk.Stat(path,info));if(!info.exists)continue;R_UNLESS(info.directory,Bad);std::vector<nexusapp::Item> items;R_TRY(disk.List(path,items));
-        for(const auto& item:items){R_UNLESS(++seen<=16384,Bad);if(!core::Root(item.path))continue;
-            if(item.directory){if(depth<1)pending.emplace_back(item.path,depth+1);continue;}
+        for(const auto& item:items){R_UNLESS(++seen<=16384,Bad);if(item.directory&&f::Fold(item.path)=="/switch/pc ports"){pending.emplace_back(item.path,depth+1);continue;}
+            if(!core::Root(item.path))continue;
+            if(item.directory){
+                if(f::Fold(path)=="/switch/pc ports"){
+                    Info completion;R_TRY(disk.Stat(item.path+"/NexusPort.ready",completion));
+                    if(completion.exists&&!completion.directory&&completion.size==9){
+                        std::string marker;R_TRY(disk.Text(item.path+"/NexusPort.ready",marker));
+                        if(marker=="NXPORT1\r\n")pending.emplace_back(item.path,depth+1);
+                    }
+                }else if(depth<1)pending.emplace_back(item.path,depth+1);
+                continue;
+            }
             if(!nexus_vsd::Nro(item.path)||!paths.insert(item.path).second)continue;
             Port port;port.usb=usb;port.generation=disk.gen;port.nro=item.path;port.name=f::Leaf(f::Parent(item.path));if(f::Parent(item.path)=="/switch")port.name=item.name;
             if(const auto* known=nexus::port::FindKnownPort(0,item.path)){port.name=known->name;port.args=known->args;port.address=known->address;if(titles.contains(known->title))port.application=known->title;}
@@ -237,6 +247,37 @@ Result PrepareRemoval(ui::ProgressBox* p,const Port& port,Removal& removal,std::
     if(removal.folders.empty()){detail="No linked port files remain on this storage. You can still remove its HOME shortcut separately."_nx;return Bad;}detail=port.name+"\n\nPermanently delete these folders/files?\n"_nx;
     for(const auto& plan:removal.folders)detail+=std::string(port.usb?"USB:":"SD:")+plan.source.item.path+"\n";
     detail+="\n"+utils::formatSizeStorage(removal.bytes)+"\n\nSaves and settings INSIDE these folders will also be deleted. There is no backup or recycle bin. Console saves are kept. The HOME shortcut is removed separately."_nx;return 0;
+}
+Result RemoveLibraryNro(ui::ProgressBox* p,const Port& port,nexusfiles::Report& report){
+    report={};
+    R_UNLESS(port.roots.size()==1,Bad);
+    const auto& target=port.roots.front();
+    const bool folder=target!=port.nro;
+    R_UNLESS(!target.empty()&&core::NroRemovalTarget(port.nro,folder)==target,Bad);
+    R_TRY(GuardPort(port));
+    Disk disk(p,port.usb,port.generation);R_TRY(disk.Open());
+    Info file;R_TRY(disk.Stat(port.nro,file));R_UNLESS(file.exists&&!file.directory,Bad);
+    std::string detail;std::vector<Mod> mods;R_TRY(ListMods(p,port,mods,detail));
+    for(const auto& mod:mods)if(mod.active||mod.pending){report.detail="Disable this port's mods before removing it."_nx;return Bad;}
+    if(folder){
+        std::vector<Port> all;R_TRY(Scan(p,port.usb,all,detail));
+        for(const auto& other:all){
+            if(other.nro==port.nro)continue;
+            for(const auto& root:other.roots)if(core::Overlap(target,root)){
+                report.detail="Another app uses this folder. Select the NRO file only."_nx;return Bad;
+            }
+        }
+        if(const auto* known=nexus::port::FindKnownPort(port.application,port.nro);known&&known->shared){
+            report.detail="This port has a shared folder. Select the NRO file only."_nx;return Bad;
+        }
+    }
+    nexusfiles::Selection selected{port.usb,port.generation,{f::Leaf(target),target,folder?0:file.size,folder}};
+    nexusfiles::DeletePlan plan;R_TRY(nexusfiles::PrepareDelete(p,selected,plan,detail));
+    if(!core::OnlySelectedNro(plan.snapshot,port.nro)){
+        report.detail="This folder contains another NRO or the selected file has changed. Refresh and select the NRO file only."_nx;return Bad;
+    }
+    R_TRY(GuardPort(port));
+    return nexusfiles::Delete(p,plan,report);
 }
 Result Remove(ui::ProgressBox* p,const Removal& removal,std::string& detail){
     // The confirmation's worker just prepared ownership and metadata. Delete

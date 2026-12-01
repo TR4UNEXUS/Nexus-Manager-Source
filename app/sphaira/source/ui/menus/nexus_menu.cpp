@@ -6,6 +6,7 @@
 #include "nexus/localize.hpp"
 #include "nexus/diagnostics.hpp"
 #include "nexus/transfer.hpp"
+#include "nexus/wifi_link.hpp"
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ui/menus/nexus_menu.hpp"
 #include "ui/menus/manager_tools_menu.hpp"
@@ -20,6 +21,8 @@
 #include "ui/option_box.hpp"
 #include "ui/progress_box.hpp"
 #include "app.hpp"
+#include "nexus/library_exchange.hpp"
+#include <minIni.h>
 #include "title_info.hpp"
 #include "image.hpp"
 #include "nexus/update.hpp"
@@ -85,7 +88,7 @@ struct IconPainter {
 };
 static void MenuIcon(NVGcontext* vg,view::MenuIcon icon,float x,float y,float size,NVGcolor colour) {
     nvgSave(vg);nvgTranslate(vg,x,y);nvgScale(vg,size/96,size/96);
-    nvgStrokeColor(vg,colour);nvgStrokeWidth(vg,3.2f);nvgLineCap(vg,NVG_ROUND);nvgLineJoin(vg,NVG_ROUND);
+    nvgStrokeColor(vg,colour);nvgStrokeWidth(vg,icon==view::MenuIcon::HomeLibrary||icon==view::MenuIcon::HomeInstall||icon==view::MenuIcon::MorePc||icon==view::MenuIcon::FileManager||icon==view::MenuIcon::More?6.f:3.2f);nvgLineCap(vg,NVG_ROUND);nvgLineJoin(vg,NVG_ROUND);
     IconPainter painter{vg};view::PaintIcon(painter,icon);nvgRestore(vg);
 }
 static std::string StorageLabel(const nexusapp::Game& game) {
@@ -140,6 +143,8 @@ Menu::Menu(u32 flags):MenuBase("Nexus Manager",flags) {
     SetAction(Button::DOWN,Action{[this]{if(page==Page::Installed)selected=view::Vertical(selected,Count(),true);else if(page==Page::Home)selected=view::HomeVertical(selected,true);else if(page==Page::More)selected=view::MoreVertical(selected,true);else if(selected+1<Count())++selected;}});
 }
 Menu::~Menu(){
+    if(nexus::transfer::Active()==nexus::transfer::Mode::PairedWifi)nexus::transfer::Stop();
+    nexus::wifi::Shutdown();
     nexus::reports::Stop();
     nexusapp::StopAutomaticRoutingBackup();
     nexusapp::StopUsbLibraryStartupCheck();
@@ -838,9 +843,32 @@ void Menu::ShowLanguagePicker(){
     }
     App::Push(std::move(picker));
 }
+template<class... Args> static void PushIdleNotice(Args&&... args){
+    auto notice=std::make_unique<OptionBox>(std::forward<Args>(args)...);
+    notice->accepts_paired_connection=true;
+    App::Push(std::move(notice));
+}
+static bool ShowManagerChanges(bool automatic){
+    static bool offered=false;
+    static constexpr const char* settings="sdmc:/config/nexusmanager/release-notes.ini";
+    if(automatic){
+        if(offered)return false;
+        offered=true;
+        char seen[48]{};
+        ini_gets("updates","seen","",seen,sizeof(seen),settings);
+        if(std::string_view(seen)==nexus::updates::Version)return false;
+    }
+    const auto text=std::string("What’s new in Nexus Manager "_nx)+nexus::updates::Version+"\n\n"+
+        "• Send Direct Play games from your paired PC and add them to HOME.\n\n"_nx+
+        "• Choose an NRO or its app folder for removal from your PC.\n\n"_nx+
+        "• Install modified NSZ game packages. Wi-Fi installs also show more detail if they stop."_nx;
+    PushIdleNotice(text,"Close"_nx,[](auto){ini_puts("updates","seen",nexus::updates::Version,settings);});
+    return true;
+}
 void Menu::Updates(){
     nexus::reports::Stop();
     auto options=std::make_unique<Sidebar>("Help & recovery"_nx,"Guides, USB checks, recovery and app updates"_nx,Sidebar::Side::RIGHT,1280.f);
+    options->Add<SidebarEntryCallback>("What’s new"_nx,[]{ShowManagerChanges(false);},"Read the changes in this version."_nx);
     options->Add<SidebarEntryCallback>("Report a problem"_nx,[]{nexus::reports::DisplayReportMenu();},"Manage automatic reports or describe a problem for the Nexus developers."_nx);
     options->Add<SidebarEntryCallback>("Export diagnostics"_nx,[this]{
         auto path=std::make_shared<std::string>();
@@ -855,7 +883,7 @@ void Menu::Updates(){
     options->Add<SidebarEntryCallback>("How to use Nexus Manager"_nx,[]{
         App::Push<OptionBox>("Installed games: select a game, then A to manage, move or delete it. Left/right changes page.\n\nInstall games: find an install file on SD or USB, then choose its destination. The original package is kept.\n\nFile manager: select an item, then use Copy (X), Move (Y) or Delete (ZR). Open the destination and use Paste here (L). Storage (R) changes between SD and USB; your selection is kept.\n\nMore: PC transfer, cartridges, homebrew, saves, mods, help and recovery.\n\nUse B to go back and + to exit. Keep storage connected during transfers."_nx,"Close"_nx,[](auto){});
     });
-    options->Add<SidebarEntryCallback>("Clean up unfinished installs"_nx,[this]{CleanupTargets();},"Review leftover game files before choosing anything to remove. Saved progress is kept."_nx);
+    options->Add<SidebarEntryCallback>("Clean up unfinished installs"_nx,[this]{CleanupStorageOptions();},"Review leftover game files before choosing anything to remove. Saved progress is kept."_nx);
     options->Add<SidebarEntryCallback>("Finish interrupted move"_nx,[this]{ResumeMoves();},"Recheck the verified copy and finish removing the originals without copying again."_nx);
     options->Add<SidebarEntryCallback>("Resume interrupted USB installs"_nx,[this]{ResumeInstalls();},"Check saved installation checkpoints and retry with the original game package."_nx);
     options->Add<SidebarEntryCallback>("Check USB connection"_nx,[this]{
@@ -941,7 +969,7 @@ void Menu::ShowUpdatePrompt(const nexus::updates::Release& available){
         "Download and install the update for your HOME app? Manager will reopen automatically when it is finished."_nx:
         "Download and install the update? Your current NRO will be kept as a backup, then Manager will reopen automatically."_nx)+
         "\n\nKeep the SD card inserted until Manager reopens. Choose Not now to carry on. Your games, settings and firmware stay unchanged."_nx;
-    App::Push<OptionBox>(text,"Not now"_nx,"Update and restart"_nx,0,[this,release,detail](auto choice){
+    PushIdleNotice(text,"Not now"_nx,"Update and restart"_nx,0,[this,release,detail](auto choice){
         if(!choice || *choice!=1)return;
         App::Push<ProgressBox>(0,"Nexus Manager update"_nx,"Downloading, checking and installing"_nx,[release,detail](ProgressBox* p){
             return nexus::updates::Install(p,*release,*detail);
@@ -1005,7 +1033,7 @@ void Menu::DeleteGameOptions(const nexusapp::Game& game){
     // actually exists, not the optimistic size cached by the library row.
     for(auto target:{Target::Sd,Target::Internal,Target::Usb})menu->Add<SidebarEntryCallback>(std::string("Delete "_nx)+nexus::TargetName(target)+" copy"_nx,[this,game,target]{
         nexusapp::CleanupItem item;item.kind=nexusapp::CleanupKind::Game;item.target=target;item.application=game.id;item.name=game.name;
-        item.reason="Base game, updates and DLC on this storage. Copies on other storage and saved progress are kept."_nx;ReviewRemoval(item);
+        item.reason="Removes the base game, updates, DLC and their unused tickets. Other installed copies and saved progress are kept."_nx;ReviewRemoval(item);
     },true,"Confirm deletion from this storage. Other copies and saved progress are kept."_nx);
     App::Push(std::move(menu));
 }
@@ -1030,7 +1058,7 @@ void Menu::DeleteSelectedGames(){
         if(items.empty())return;
         if(items.size()>5)names+="\n+ "+std::to_string(items.size()-5)+" more"_nx;
         const auto text="Delete selected games"_nx+std::string("\n\n")+std::to_string(items.size())+" games from "_nx+nexus::TargetName(target)+names+
-            "\n\nRemoves the selected games, updates and DLC from this storage. Saved progress and copies on other storage are kept. Unavailable or changed items are skipped. Close the games first. This cannot be undone."_nx;
+            "\n\nRemoves the selected games, updates and DLC from this storage and checks their unused tickets. Saved progress and copies on other storage are kept. Unavailable or changed items are skipped. Close the games first. This cannot be undone."_nx;
         App::Push<OptionBox>(text,"Cancel"_nx,"Delete"_nx,0,[this,items](auto answer){
             if(!answer || *answer!=1)return;
             auto report=std::make_shared<nexusapp::CleanupBatchReport>();
@@ -1050,6 +1078,35 @@ void Menu::DeleteSelectedGames(){
     App::Push(std::move(menu));
 }
 void Menu::ReviewRemoval(const nexusapp::CleanupItem& item){
+    if(item.kind==nexusapp::CleanupKind::Game&&item.target==Target::Usb&&!item.cleanup_only){
+        auto plan=std::make_shared<nexusapp::GameRemovalPlan>();auto choice=item;choice.include_game_packages=true;
+        App::Push<ProgressBox>(0,"Review USB deletion"_nx,item.name,[plan,choice](ProgressBox* p){return nexusapp::PreviewGameRemoval(p,choice,*plan);},
+            [this,plan](Result rc){
+                if(R_FAILED(rc)){Report(rc,plan->detail);return;}
+                std::string text=plan->item.name+"\n\n"+std::to_string(plan->files)+" registered USB files to remove. Unused base, update and DLC tickets will also be removed. Saved progress is kept."_nx;
+                if(!plan->packages.empty()){
+                    text+="\n\nAlso delete these original Direct Play packages? They cannot be restored here."_nx;
+                    for(const auto& pkg:plan->packages)text+="\n"+pkg.path+" ("+utils::formatSizeStorage(pkg.size)+")";
+                }
+                auto apply=[this,plan](bool packages){
+                    if(!packages){plan->item.include_game_packages=false;plan->packages.clear();}
+                    auto report=std::make_shared<nexusapp::GameRemovalReport>();
+                    App::Push<ProgressBox>(0,"Removing USB game"_nx,plan->item.name,[plan,report](ProgressBox* p){return nexusapp::ApplyGameRemoval(p,*plan,*report);},[this,report](Result r){
+                        refresh_pending=page==Page::Installed;GetPolledData(true);
+                        if(R_FAILED(r))Report(r,report->detail);else App::Push<OptionBox>(report->detail,"Done"_nx,[](auto){});
+                    });
+                };
+                if(plan->packages.empty())App::Push<OptionBox>(text,"Cancel"_nx,"Delete USB game"_nx,0,[apply](auto answer){if(answer&&*answer==1)apply(false);});
+                else{
+                    auto menu=std::make_unique<Sidebar>("Delete USB game"_nx,plan->item.name,Sidebar::Side::RIGHT,1280.f);
+                    menu->Add<SidebarEntryCallback>("Keep original packages"_nx,[apply,text]{App::Push<OptionBox>("Remove the registered USB game files and keep its Direct Play packages?"_nx,"Cancel"_nx,"Delete game"_nx,0,[apply](auto a){if(a&&*a==1)apply(false);});},true);
+                    menu->Add<SidebarEntryCallback>("Delete game and its packages"_nx,[apply,text]{App::Push<OptionBox>(text,"Cancel"_nx,"Delete permanently"_nx,0,[apply](auto a){if(a&&*a==1)apply(true);});},true);
+                    for(const auto& pkg:plan->packages)menu->Add<SidebarEntryCallback>(pkg.path,[pkg]{App::Push<OptionBox>(pkg.path,"Close"_nx,[](auto){});},true,utils::formatSizeStorage(pkg.size));
+                    App::Push(std::move(menu));
+                }
+            },ProgressBoxOption::None,nexus::safety::Operation::ReadOnly);
+        return;
+    }
     const auto text=item.name+"\n\n"+std::string(item.kind==nexusapp::CleanupKind::Ticket?"Current system ticket"_nx:nexus::TargetName(item.target))+
         "\n\n"+item.reason+"\n\nPermanently delete this selection? Saved progress and copies on other storage are kept. Close the game and other installers first."_nx;
     App::Push<OptionBox>(text,"Cancel"_nx,"Delete"_nx,0,[this,item](auto answer){
@@ -1101,11 +1158,103 @@ void Menu::ScanTickets(){
         App::Push<OptionBox>(cleanup_detail,"Review tickets"_nx,[](auto){});
     },ProgressBoxOption::None,nexus::safety::Operation::ReadOnly);
 }
+void Menu::ReviewPcRequest(const nexusapp::exchange::Request& request){
+    if(!nexusapp::exchange::Consume(request))return;
+    if(!request.nro){ReviewRemoval(request.item);return;}
+    auto port=request.nro;
+    const auto target=std::string(port->usb?"USB:":"SD:")+port->roots.at(0);
+    const bool folder=port->roots[0]!=port->nro;
+    auto prompt=std::string(folder?"Permanently delete this folder and everything inside, including any local saves?"_nx:"Permanently delete this NRO file?"_nx)+"\n\n"+target;
+    App::Push<OptionBox>(prompt,"Cancel"_nx,"Delete"_nx,0,[this,port](auto answer){
+        if(!answer||*answer!=1)return;
+        auto report=std::make_shared<nexusfiles::Report>();
+        App::Push<ProgressBox>(0,"Deleting homebrew"_nx,port->name,[port,report](ProgressBox* p){
+            return nexusports::RemoveLibraryNro(p,*port,*report);
+        },[this,report](Result rc){
+            if(R_FAILED(rc))Report(rc,report->detail.empty()?"Could not remove the selected homebrew. Refresh the library before retrying."_nx:report->detail);
+            else App::Notify("Homebrew removed."_nx);
+        });
+    });
+}
+void Menu::ReviewPcRequests(){
+    auto requests=nexusapp::exchange::Requests();
+    if(requests.empty()){App::Push<OptionBox>("No deletion requests from the last PC connection. Send a request while connected, then stop PC transfer to review it here."_nx,"Close"_nx,[](auto){});return;}
+    auto menu=std::make_unique<Sidebar>("Requests from PC"_nx,"Select a request to review. You confirm each deletion here."_nx,Sidebar::Side::RIGHT,1280.f);
+    for(const auto& r:requests)menu->Add<SidebarEntryCallback>(r.item.name,[this,r]{
+        ReviewPcRequest(r);
+    },true,r.item.kind==nexusapp::CleanupKind::Ticket?"Remove an unused permission"_nx:nexus::TargetName(r.item.target));
+    App::Push(std::move(menu));
+}
+void Menu::TicketManager(){
+    auto library=std::make_shared<nexusapp::TicketLibrary>();
+    App::Push<ProgressBox>(0,"Ticket Manager"_nx,"Checking game permissions on connected storage"_nx,
+        [library](ProgressBox* p){return nexusapp::ScanTicketLibrary(p,*library);},
+        [this,library](Result rc){
+            if(R_FAILED(rc)){Report(rc,"Could not read installed tickets."_nx);return;}
+            if(library->tickets.empty()){App::Push<OptionBox>("No installed tickets found."_nx,"Close"_nx,[](auto){});return;}
+            std::stable_sort(library->tickets.begin(),library->tickets.end(),[](const auto& a,const auto& b){return a.item.name<b.item.name;});
+            TicketPage(library,0);
+        },ProgressBoxOption::None,nexus::safety::Operation::ReadOnly);
+}
+void Menu::TicketPage(std::shared_ptr<nexusapp::TicketLibrary> library,size_t start){
+            auto rows=std::make_unique<Sidebar>("Ticket Manager"_nx,library->detail.empty()?std::to_string(library->tickets.size())+" installed permissions"_nx:library->detail,Sidebar::Side::RIGHT,1280.f);
+            const auto end=std::min(start+40,library->tickets.size());
+            if(start)rows->Add<SidebarEntryCallback>("Previous tickets"_nx,[this,library,start]{TicketPage(library,start-40);},true);
+            for(size_t i=start;i<end;++i){const auto& ticket=library->tickets[i];
+                const auto status=ticket.use==nexusapp::TicketUse::InUse?"In use"_nx:ticket.use==nexusapp::TicketUse::Unused?"Unused"_nx:ticket.use==nexusapp::TicketUse::Registered?"Title registered"_nx:"Usage unknown"_nx;
+                rows->Add<SidebarEntryCallback>(ticket.item.name+"  ·  "+status,[this,ticket]{
+                    if(ticket.use==nexusapp::TicketUse::Unused)ReviewRemoval(ticket.item);
+                    else App::Push<OptionBox>(ticket.item.reason,"Close"_nx,[](auto){});
+                },true,ticket.item.reason);
+            }
+            if(end<library->tickets.size())rows->Add<SidebarEntryCallback>("Next tickets"_nx,[this,library,end]{TicketPage(library,end);},true);
+            App::Push(std::move(rows));
+}
+void Menu::UsbOverview(){
+    auto rows=std::make_shared<std::vector<nexusapp::Game>>();
+    auto space=std::make_shared<nexus::Space>();
+    App::Push<ProgressBox>(0,"USB space by game"_nx,"Reading game sizes"_nx,[this,rows,space](ProgressBox* p)->Result{
+        nexus::Client usb;nexus::Status status{};R_TRY(usb.Query(status));R_UNLESS(status.Available(),nexus::Unavailable);
+        R_TRY(usb.GetSpace(status.generation,*space));
+        if(!title_service_ready){R_TRY(title::Init());title_service_ready=true;}
+        R_TRY(nexusapp::ScanGames(p,*rows));R_TRY(nexusapp::ScanGameLocations(p,*rows));
+        nexusapp::exchange::ResolveNames(*rows);
+        return usb.Check(status.generation);
+    },[this,rows,space](Result rc){
+        if(R_FAILED(rc)){Report(rc,"Could not read the USB library."_nx);return;}
+        constexpr size_t u=static_cast<size_t>(Target::Usb);
+        if(std::any_of(rows->begin(),rows->end(),[](const auto& g){return !g.size_known[u];})){Report(nexus::Unavailable,"USB game sizes could not be checked. Reconnect the drive and try again."_nx);return;}
+        std::erase_if(*rows,[](const auto& g){return !g.installed_bytes[u];});
+        std::stable_sort(rows->begin(),rows->end(),[](const auto& a,const auto& b){return a.installed_bytes[u]>b.installed_bytes[u];});
+        const auto capacity=utils::formatSizeStorage(space->free)+" free of "_nx+utils::formatSizeStorage(space->total);
+        if(rows->empty()){App::Push<OptionBox>(capacity+"\n"+"No registered USB games found."_nx,"Close"_nx,[](auto){});return;}
+        auto menu=std::make_unique<Sidebar>("USB space by game"_nx,capacity,Sidebar::Side::RIGHT,1280.f);
+        for(const auto& g:*rows){
+            const auto size=utils::formatSizeStorage(g.installed_bytes[u]);
+            menu->Add<SidebarEntryCallback>(g.name+"  â€¢  "+size,[this,g]{DeleteGameOptions(g);},true,"Registered game content on USB. Select to review storage and deletion."_nx);
+        }
+        App::Push(std::move(menu));
+    },ProgressBoxOption::None,nexus::safety::Operation::ReadOnly);
+}
 void Menu::CleanupTargets(){
     if(App::IsApplet()){Report(nexus::Unavailable,"Open the Nexus Manager HOME app or use full-memory mode to manage game content."_nx);return;}
-    auto menu=std::make_unique<Sidebar>("Cleanup"_nx,"Choose storage to scan. You review every deletion. Saves are kept."_nx,Sidebar::Side::RIGHT,1280.f);
+    auto menu=std::make_unique<Sidebar>("Library & storage"_nx,"Manage the games and files on your Switch."_nx,Sidebar::Side::RIGHT,1280.f);
+    auto action=[&](const char* label,auto callback,const char* description){
+        menu->Add<SidebarEntryCallback>(label,callback,true,description)->ShowDescriptionInRow();
+    };
+    if(!nexusapp::exchange::Requests().empty())
+        action("Requests from PC"_nx,[this]{ReviewPcRequests();},"Review the items your PC asked to delete."_nx);
+    action("USB storage"_nx,[this]{UsbOverview();},"See free space and which games use the most room."_nx);
+    action("Game tickets"_nx,[this]{TicketManager();},"Check which permissions your games use. Review unused tickets."_nx);
+    action("Ports & shortcuts"_nx,[]{App::Push<portmanager::Menu>();},"Manage port folders and their shortcuts on HOME."_nx);
+    action("Connect a PC"_nx,[]{nexus::updates::StopStartupCheck();App::Push<extended::Menu>(extended::Mode::Transfer,true);},"Open your library in Nexus Manager for PC over Wi-Fi or a USB cable."_nx);
+    action("Clean up storage"_nx,[this]{CleanupStorageOptions();},"Choose a drive and review leftover files before deleting them."_nx);
+    App::Push(std::move(menu));
+}
+void Menu::CleanupStorageOptions(){
+    auto menu=std::make_unique<Sidebar>("Clean up storage"_nx,"Choose where to look for leftover files."_nx,Sidebar::Side::RIGHT,1280.f);
     for(auto target:{Target::Sd,Target::Internal,Target::Usb})menu->Add<SidebarEntryCallback>(nexus::TargetName(target),[this,target]{ScanCleanupTarget(target);},true,"Review leftover files, unfinished installs and games missing tickets."_nx);
-    menu->Add<SidebarEntryCallback>("Unused tickets (this system)"_nx,[this]{ScanTickets();},true,"Find permissions with no installed content. Keep tickets used by SD, internal storage or USB games."_nx);
+    // Unused permissions are reviewed in Game tickets.
     App::Push(std::move(menu));
 }
 void Menu::MoreOptions(){
@@ -1148,6 +1297,12 @@ void Menu::Update(Controller* c,TouchInfo* touch){
     nexusapp::PollAutomaticRoutingBackup();
     if(PollStartupUpdate())return;
     const bool report_idle=page==Page::Home && HasFocus() && !ShouldPop() && nexus::lifecycle::CanPoll();
+    if(HasFocus()&&!ShouldPop()&&nexus::lifecycle::CanPoll()){
+        if(auto request=nexusapp::exchange::TakeWifiReview()){
+            ReviewPcRequest(*request);
+            return;
+        }
+    }
     if(report_idle){
         nexusapp::StartPcInstallDetection();
         if(nexusapp::DispatchPcRemovals() || nexusapp::DispatchPcDirectPlay())return;
@@ -1155,8 +1310,9 @@ void Menu::Update(Controller* c,TouchInfo* touch){
             nexusapp::AddPcGames(std::move(scan));return;
         }
     }
+    if(report_idle && ShowManagerChanges(true))return;
     if(report_idle && nexus::reports::OfferChoice()){
-        App::Push<OptionBox>("Help improve Nexus?\n\nAllow reports after failed tasks, recent crashes and returning to Manager? Includes versions, game IDs, error codes, transfer stages, USB status, battery samples, connection type and configured module IDs. Keys, tickets, passwords, addresses, game files, saves and raw memory are excluded. Reports are kept for up to 30 days.\n\nUploads wait until Manager is idle. Change this any time in Help & recovery > Report a problem."_nx,"Not now"_nx,"Enable"_nx,0,[](auto choice){
+        PushIdleNotice("Help improve Nexus?\n\nAllow reports after failed tasks, recent crashes and returning to Manager? Includes versions, game IDs, error codes, transfer stages, USB status, battery samples, connection type and configured module IDs. Keys, tickets, passwords, addresses, game files, saves and raw memory are excluded. Reports are kept for up to 30 days.\n\nUploads wait until Manager is idle. Change this any time in Help & recovery > Report a problem."_nx,"Not now"_nx,"Enable"_nx,0,[](auto choice){
             if(!choice)return;const auto rc=nexus::reports::SetPreference(*choice==1);if(R_FAILED(rc))App::Notify("The reporting preference could not be saved. Automatic uploads remain off for this session."_nx);
         });return;
     }
@@ -1258,14 +1414,16 @@ void Menu::Draw(NVGcontext* vg,Theme* theme){
     if(page==Page::Home){
         Text(vg,54,128,28,NVG_ALIGN_LEFT|NVG_ALIGN_TOP,fg,"Manage your games"_nx);
         Text(vg,54,170,18,NVG_ALIGN_LEFT|NVG_ALIGN_TOP,fg,"Install, move and organise in one place."_nx);
-        const char* names[]={"Installed games"_nx,"Install games"_nx,"File manager"_nx,"Cleanup"_nx,"SMB / NFS","More"_nx};
-        const char* desc[]={"Move, copy or delete games.\nKeep your saved progress."_nx,"Install from SD, USB\nor your network."_nx,"Browse and organise files\nacross your drives."_nx,"Review unused game files\nand unfinished installs."_nx,"Find your NAS or PC.\nConnect once, browse anytime."_nx,"Saves, apps, game mods\nand helpful tools."_nx};
-        const view::MenuIcon symbols[]={view::MenuIcon::HomeLibrary,view::MenuIcon::HomeInstall,view::MenuIcon::FileManager,view::MenuIcon::Cleanup,view::MenuIcon::MorePc,view::MenuIcon::More};
+        const char* names[]={"Installed games"_nx,"Install games"_nx,"File manager"_nx,"Library & storage"_nx,"Network drives"_nx,"More"_nx};
+        const char* desc[]={"Move, copy or delete games.\nKeep your saved progress."_nx,"Install from SD, USB\nor your network."_nx,"Browse and organise files\nacross your drives."_nx,"USB space, tickets, ports\nand cleanup."_nx,"Browse SMB or NFS shares\non your network."_nx,"Saves, apps, game mods\nand helpful tools."_nx};
+        const view::MenuIcon symbols[]={view::MenuIcon::HomeLibrary,view::MenuIcon::HomeInstall,view::MenuIcon::FileManager,view::MenuIcon::Usb,view::MenuIcon::MorePc,view::MenuIcon::More};
         static_assert(std::size(names)==view::HomeCount && std::size(desc)==view::HomeCount && std::size(symbols)==view::HomeCount);
         for(size_t i=0;i<view::HomeCount;++i){
             const auto r=view::HomeCard(i);const float x=r.x,y=r.y;const bool focus=i==selected;
             violet::Card(vg,{x,y,r.w,r.h},focus);
-            MenuIcon(vg,symbols[i],x+22,y+20,42,i%2?violet::Lilac():violet::Accent());
+            const NVGcolor tints[]={violet::Accent(),nvgRGB(139,162,255),nvgRGB(134,213,227),violet::Lilac(),nvgRGB(134,213,227),violet::Lilac()};
+            MenuIcon(vg,symbols[i],x+22,y+20,42,tints[i]);
+            if(focus)gfx::drawRect(vg,x+80,y+64,34,3,tints[i],1.5f);
             BoundedLine(vg,{x+80,y+20,r.w-102,42},24,fg,names[i]);
             nexusdialog::Body(vg,{x+22,y+86,r.w-44,64},desc[i],18);
         }

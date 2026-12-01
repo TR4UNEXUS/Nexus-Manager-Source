@@ -1,6 +1,7 @@
 #include "nexus/localize.hpp"
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/usb_import_scan.hpp"
+#include "nexus/title_catalogue.hpp"
 #include "nexus/usb_import_scan_core.hpp"
 #include "nexus/usb_import_diagnostic.hpp"
 #include "nexus/usb_ticket_store.hpp"
@@ -611,6 +612,12 @@ Result ReadTitleNames(Session& s){
             std::string name;R_TRY(ReadControlPresentation(s,content,name));if(name.empty())continue;
             row.name=name;names.emplace(application,std::move(name));break;
         }
+    }
+    for(const auto& row:s.scan.titles){
+        const auto application=row.record.application_id;
+        if(!application || names.contains(application))continue;
+        auto name=nexus::titles::GameName(row.record.key,application);
+        if(!name.empty()) names.emplace(application,std::move(name));
     }
     for(auto& row:s.scan.titles){const auto known=names.find(row.record.application_id);if(known!=names.end())row.name=known->second;}
     return s.Check();

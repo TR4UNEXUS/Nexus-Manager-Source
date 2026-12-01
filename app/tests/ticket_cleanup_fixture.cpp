@@ -37,11 +37,13 @@ struct Status{u64 generation{};bool Available()const{return usb;}};
 struct Info{bool directory{};u64 size{};};
 struct Entry{char name[260]{};bool directory{};u64 size{};};
 struct Client{bool opened{};Result Query(Status& s){opened=true;s.generation=generation;return 0;}Result Check(u64 g){Status s;Query(s);return usb&&g==generation?0:Unavailable;}Result Stat(u64,const std::string&,Info&);Result List(u64,const std::string&,std::vector<Entry>&){return Fault;}};
+namespace titles{static std::map<u64,std::pair<std::string,u8>> names;std::string TicketGameName(u64 id,u8& type){auto it=names.find(id);if(it==names.end())return {};type=it->second.second;return it->second.first;}}
 namespace lifecycle{bool CanPoll(){return poll;}}
-namespace transfer{enum class Mode{Off,Ftp};Mode Active(){return active?Mode::Ftp:Mode::Off;}}
+namespace transfer{enum class Mode{Off,Ftp};Mode Active(){return active?Mode::Ftp:Mode::Off;}bool LibraryStorageAvailable(){return !active;}}
 void Log(const char*,Result,u64=0){}
 }
 namespace sphaira {
+namespace title {std::string GetCachedTitleName(u64){return {};}std::string GetEnglishTitleName(u64){return {};}}
 namespace ui{struct ProgressBox{bool cancel{};Result ShouldExitResult(){return cancel?Cancelled:0;}void NewTransfer(const char*){}void UpdateTransfer(u64,u64){} };}
 namespace fs{struct FsNativeSd{Result CreateDirectoryRecursively(const char*){return 0;}};}
 namespace keys{struct Keys{};Result parse_keys(Keys&,bool){return 0;}}
@@ -68,7 +70,7 @@ constexpr size_t MaxFiles=262144;
 Id Identity(const NcmContentId& c){Id i;memcpy(i.data(),&c,16);return i;}
 NcmContentId Content(const Id& i){NcmContentId c;memcpy(&c,i.data(),16);return c;}
 std::string HexId(const void* p){char out[33]{};const auto* b=static_cast<const u8*>(p);for(int i=0;i<16;++i)snprintf(out+i*2,3,"%02x",b[i]);return out;}
-constexpr int NcmContentMetaType_Application=0x80,NcmContentMetaType_Patch=0x81,NcmContentMetaType_AddOnContent=0x82;
+constexpr int NcmContentMetaType_Application=0x80,NcmContentMetaType_Patch=0x81,NcmContentMetaType_AddOnContent=0x82,NcmContentMetaType_DataPatch=0x84;
 struct Game{u64 id{};bool location_checked{};std::string location_hint;
     std::array<u64,3> installed_bytes{};std::array<bool,3> size_known{};
     u32 base_version{},update_version{},dlc_count{};bool has_base{},has_update{};};
@@ -85,8 +87,10 @@ Rights R(u64 title,u8 generation=1){Rights id{};for(int j=7;j>=0;--j){id[j]=titl
 Result ReadUsbRoutingContent(std::set<Id>& ids){ids=routes;return route_error;}
 Result ReadInventory(ui::ProgressBox* p,Target target,Inventory& out){R_TRY(p->ShouldExitResult());R_TRY(inventory_error);out=stores[size_t(target)];++inventories;if(change_inventory&&inventories>3)++out.stamp[0];return 0;}
 struct Session{ui::ProgressBox* p;Target storage{},target{};u64 generation{};explicit Session(ui::ProgressBox* x):p(x){}
- Result Open(Target t){target=storage=t;generation=stores[size_t(t)].generation;if(t==Target::Usb&&!nexus::usb)return Fault;return inventory_error;}
+ Result Open(Target t,bool=true){target=storage=t;generation=stores[size_t(t)].generation;if(t==Target::Usb&&!nexus::usb)return Fault;return inventory_error;}
  Result Check(){R_TRY(p->ShouldExitResult());return storage==Target::Usb?nexus::Client{}.Check(generation):0;}};
+Result ScanGames(ui::ProgressBox* p,std::vector<Game>& out){
+ R_TRY(p->ShouldExitResult());for(const auto& store:stores)for(u64 id:store.home){Game game{};game.id=id;out.push_back(game);}return 0;}
 Result FileMatches(Session&,const File&);
 Result ReadContent(Target t,Target storage,const NcmContentId& id,u64 generation,u64 offset,void* data,size_t size){
  assert(t==storage&&generation==stores[size_t(t)].generation&&offset==0&&size==sizeof(nca::Header));R_TRY(read_error);++header_reads;auto h=headers[size_t(t)].at(Identity(id));if(changed_header)h.magic=0;memcpy(data,&h,size);return 0;}
@@ -102,25 +106,63 @@ Result ncmContentStorageListContentId(NcmContentStorage* s,NcmContentId* out,s32
  R_TRY(read_error);*count=0;s32 index=0;for(const auto& [id,f]:stores[size_t(*s)].files)if(index++>=offset&&*count<capacity)out[(*count)++]=f.id;return 0;}
 std::string CanonicalUsbContentPath(const NcmContentId& id){return HexId(&id);}
 FILE* OpenLog(const char* path,const char*){assert(std::string(path)=="sdmc:/switch/nexusmanager/cleanup-tickets-last.log");return tmpfile();}
-std::string TicketName(const Rights&){return "Example game - unused ticket";}
+constexpr int FsContentAttributes_All=15;
+struct NcmRightsId{FsRightsId rights_id{};};
+static std::map<std::pair<Target,Id>,Rights> native;
+Result ncmContentStorageGetRightsIdFromContentId(NcmContentStorage* store,NcmRightsId* out,const NcmContentId* file,int){
+ auto it=native.find({*store,Identity(*file)});
+ if(it==native.end())return Fault;
+ memcpy(&out->rights_id,it->second.data(),16);return 0;
+}
 #define fopen OpenLog
 // FUNCTIONS_PRODUCTION
 #undef fopen
 void Add(Target t,u8 id,const Rights& rights){const auto index=size_t(t);const auto key=I(id);stores[index].files.emplace(key,File{Content(key),4096,HexId(key.data())});
  nca::Header h;memcpy(&h.rights_id,rights.data(),16);h.size=4096;headers[index][key]=h;}
-void Reset(){stores={};headers={};routes.clear();es::common={R(App),R(Other)};es::personal.clear();es::error=es::delete_error=0;es::deletes=0;es::change_count=es::leave_ticket=false;
+void Reset(){native.clear();nexus::titles::names.clear();stores={};headers={};routes.clear();es::common={R(App),R(Other)};es::personal.clear();es::error=es::delete_error=0;es::deletes=0;es::change_count=es::leave_ticket=false;
  nexus::provider=nexus::Provider::Present;nexus::usb=nexus::poll=true;nexus::active=false;nexus::generation=9;inventory_error=read_error=route_error=0;inventories=header_reads=0;change_inventory=changed_header=false;
  for(size_t i=0;i<3;++i){stores[i].target=Target(i);stores[i].generation=i==2?9:0;}Add(Target::Sd,1,R(App));Add(Target::Usb,2,{});
 }
 CleanupItem Unused(){CleanupItem item;item.kind=CleanupKind::Ticket;item.target=Target::Internal;item.content=Content(R(Other));return item;}
 }
+static Result missing_path_result=MAKERESULT(140,205);
 Result nexus::Client::Stat(u64 generation,const std::string& path,Info& info){
  using namespace sphaira::nexusapp;R_UNLESS(opened,Invalid);R_UNLESS(usb&&generation==nexus::generation,Unavailable);R_TRY(read_error);
- for(const auto& [id,f]:stores[2].files)if(CanonicalUsbContentPath(f.id)==path){info.size=f.size;return 0;}return MissingUsb;
+ for(const auto& [id,f]:stores[2].files)if(CanonicalUsbContentPath(f.id)==path){info.size=f.size;return 0;}return missing_path_result;
 }
 int main(){using namespace sphaira::nexusapp;using namespace sphaira;ui::ProgressBox p;CleanupScan scan;GameRemovalPlan plan;GameRemovalReport report;
+ Reset();{TicketLibrary all;assert(!ScanTicketLibrary(&p,all));assert(std::count_if(all.tickets.begin(),all.tickets.end(),[](const auto& t){return t.use==TicketUse::Unused;})==1);assert(std::any_of(all.tickets.begin(),all.tickets.end(),[](const auto& t){return t.use==TicketUse::InUse;}));nexus::usb=false;routes.insert(I(2));assert(!ScanTicketLibrary(&p,all)&&!all.tickets.empty());for(const auto& t:all.tickets)assert(t.use==(Identity(t.item.content)==R(App)?TicketUse::InUse:TicketUse::Uncertain));}
  Reset();assert(!ScanUnusedTickets(&p,scan)&&scan.items.size()==1&&Identity(scan.items[0].content)==R(Other));assert(header_reads==2);
  assert(!PreviewTicketRemoval(&p,Unused(),plan));assert(!ApplyTicketRemoval(&p,plan,report)&&report.complete&&es::deletes==1&&es::common.contains(R(App))&&!es::common.contains(R(Other)));
+ // An unreadable file cannot hide another known match, or make a ticket removable.
+ Reset();{TicketLibrary all;Add(Target::Sd,9,{});headers[0][I(9)].magic=0;
+ native[{Target::Sd,I(1)}]=R(App);headers[0][I(1)].magic=0;
+ Record base;base.key.id=Other;base.key.type=NcmContentMetaType_Application;base.application=Other;stores[0].records.push_back(base);
+ nexus::titles::names[Other]={"Example game",NcmContentMetaType_Application};
+ es::common.insert(R(Other+0x800));es::common.insert(R(Other+0x1001));es::common.insert(R(Other,2));
+ assert(!ScanTicketLibrary(&p,all));
+ for(const auto& ticket:all.tickets){
+     const auto id=Identity(ticket.item.content);
+     if(id==R(App))assert(ticket.use==TicketUse::InUse);
+     else if(TicketTitle(id)==Other)assert(ticket.item.name=="Example game"&&ticket.use==TicketUse::Registered);
+     else if(id==R(Other+0x800))assert(ticket.item.name=="Example game (update)"&&ticket.use==TicketUse::Uncertain);
+     else assert(id==R(Other+0x1001)&&ticket.item.name=="Example game (DLC)"&&ticket.use==TicketUse::Uncertain);
+ }
+ assert(PreviewTicketRemoval(&p,Unused(),plan)&&!es::deletes);}
+ // The user removed Other, including update + DLC. Its update is still used on SD.
+ Reset();{Session current(&p);assert(!current.Open(Target::Usb));GameRemovalReport result;
+  const u64 patch=Other+0x800,dlc=Other+0x1001;
+  es::common.insert(R(patch));es::personal.insert(R(dlc));es::personal.insert(R(Other,2));
+  es::common.insert(R(Other+0x1200));Add(Target::Sd,8,R(patch));
+  assert(!RemoveUnusedGameTickets(&p,current,Other,{Other,patch,dlc},result));
+  assert(result.tickets_removed==3&&result.tickets_used==1&&es::deletes==3);
+  assert(es::common.contains(R(App))&&es::common.contains(R(patch))&&es::common.contains(R(Other+0x1200)));
+  assert(!es::common.contains(R(Other))&&!es::personal.contains(R(dlc)));
+  result={};assert(!RemoveUnusedGameTickets(&p,current,Other,{Other,patch,dlc},result)&&es::deletes==3);}
+ Reset();{Session current(&p);assert(!current.Open(Target::Sd));GameRemovalReport result;
+  routes.insert(I(2));nexus::usb=false;assert(RemoveUnusedGameTickets(&p,current,Other,{Other},result)&&!es::deletes);}
+ Reset();{Session current(&p);assert(!current.Open(Target::Internal));GameRemovalReport result;
+  es::leave_ticket=true;assert(RemoveUnusedGameTickets(&p,current,Other,{Other},result));}
  // All physical files protect permissions, including USB files without HOME metadata.
  for(auto target:{Target::Sd,Target::Internal,Target::Usb}){Reset();Add(target,3,R(Other));assert(!ScanUnusedTickets(&p,scan)&&scan.items.empty());assert(PreviewTicketRemoval(&p,Unused(),plan));assert(!es::deletes);}
  Reset();es::personal.insert(R(Other));es::common.erase(R(Other));assert(!PreviewTicketRemoval(&p,Unused(),plan));assert(!ApplyTicketRemoval(&p,plan,report)&&!es::personal.contains(R(Other)));
@@ -146,6 +188,9 @@ int main(){using namespace sphaira::nexusapp;using namespace sphaira;ui::Progres
  Reset();bool keep{};Record record;record.ids={I(1)};assert(!KeepSharedRecord(&p,Target::Usb,record,keep)&&keep);
  record.ids={I(2)};assert(!KeepSharedRecord(&p,Target::Sd,record,keep)&&keep);
  record.ids={I(4)};assert(!KeepSharedRecord(&p,Target::Sd,record,keep)&&!keep);
+ missing_path_result=MAKERESULT(2,1);assert(!KeepSharedRecord(&p,Target::Sd,record,keep)&&!keep);
+ missing_path_result=Fault;assert(KeepSharedRecord(&p,Target::Sd,record,keep)==Fault);
+ missing_path_result=MissingUsb;
  nexus::usb=false;routes={I(4)};assert(!KeepSharedRecord(&p,Target::Sd,record,keep)&&keep);
  nexus::provider=nexus::Provider::Absent;assert(!KeepSharedRecord(&p,Target::Sd,record,keep)&&keep);
  nexus::provider=nexus::Provider::Unknown;assert(KeepSharedRecord(&p,Target::Sd,record,keep));

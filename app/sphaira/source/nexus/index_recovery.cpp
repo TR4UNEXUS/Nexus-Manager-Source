@@ -4,6 +4,7 @@
 #include "nexus/verified_meta.hpp"
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/index_recovery.hpp"
+#include "nexus/title_catalogue.hpp"
 #include "nexus/routing_backup.hpp"
 #include "nexus/usb_import_scan.hpp"
 #include "yati/nx/content_hash.hpp"
@@ -214,15 +215,19 @@ Result ScanUsbRecovery(ui::ProgressBox* p,RecoveryPlan& plan,u64 only_applicatio
     }
     std::map<core::Id,size_t> unique;
     std::map<u64,std::string> names;
+    auto game_name=[&](const RecoveryMeta& meta){
+        auto [it,added]=names.try_emplace(Family(meta));
+        if(added) it->second=title::GetCachedTitleName(meta.application_id);
+        if(it->second.empty()) it->second=nexus::titles::GameName(meta.key,meta.application_id);
+        return SafeLabel(it->second);
+    };
     for(const auto& [identity,key]:latest){
         R_TRY(s.Check());++plan.records;p->SetOverallTransfer(500*plan.records/latest.size(),10000,"Finding USB game files"_nx);
         RecoveryMeta meta{};meta.key=key;R_TRY(s.Raw(key,meta.raw));
         meta.application_id=ApplicationId(meta);
         if(only_application && meta.application_id!=only_application)continue;
         auto note=[&](const char* status){
-            auto [name,added]=names.emplace(Family(meta),std::string{});
-            if(added)name->second=SafeLabel(title::GetCachedTitleName(meta.application_id));
-            plan.scan_records.push_back({Family(meta),key.id,key.version,key.type,name->second,status});
+            plan.scan_records.push_back({Family(meta),key.id,key.version,key.type,game_name(meta),status});
         };
         std::vector<NcmContentInfo> infos;
         if(R_FAILED(Parse(meta.raw,infos))){++plan.skipped;note("Game record could not be read"_nx);continue;}
@@ -250,9 +255,7 @@ Result ScanUsbRecovery(ui::ProgressBox* p,RecoveryPlan& plan,u64 only_applicatio
         if(result==repair::MergeResult::Intact){++plan.intact;if(!only_application)continue;}
         if(!plan.folder_exists && !core::Add(plan.maps,key.id,application,candidates))return s.Error(nexus::Invalid,"Recovery plan validation failed; no files changed."_nx);
         meta.application_id=ApplicationId(meta);
-        auto [name,added]=names.emplace(Family(meta),std::string{});
-        if(added)name->second=SafeLabel(title::GetCachedTitleName(meta.application_id));
-        meta.name=name->second;
+        meta.name=game_name(meta);
         for(size_t i=0;i<files.size();++i){
             auto [it,inserted]=unique.emplace(candidates[i].id,plan.files.size());
             if(inserted)plan.files.push_back(std::move(files[i]));
@@ -615,7 +618,8 @@ Result RemoveDeletedUsbRouting(ui::ProgressBox* p,u64 generation,const std::vect
     repair::Indexes before,after;R_UNLESS(repair::Decode(plan.before,before),nexus::Invalid);after=before;
     for(const auto& id:removed){
         R_TRY(s.Check());nexus::Info info{};const auto path=CanonicalUsbContentPath(id);
-        R_UNLESS(s.usb.Stat(generation,path,info)==MissingUsb,nexus::Invalid);
+        const auto rc=s.usb.Stat(generation,path,info);
+        R_UNLESS(rc==MissingUsb||rc==MissingSd,R_FAILED(rc)?rc:nexus::Invalid);
         core::Id value{};memcpy(value.data(),&id,16);after.content.erase(value);
         for(auto it=after.mappings.begin();it!=after.mappings.end();){
             if(std::find(it->second.begin(),it->second.end(),value)!=it->second.end()){after.titles.erase(it->first);it=after.mappings.erase(it);}else ++it;

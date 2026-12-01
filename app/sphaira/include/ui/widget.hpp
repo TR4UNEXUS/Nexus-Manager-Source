@@ -92,6 +92,8 @@ struct Widget : public Object {
 
     Actions m_actions{};
     Vec2 m_button_pos{1220, 675};
+    // A paired PC can open its library above an idle screen, keeping the screen on the stack.
+    bool accepts_paired_connection{};
     bool m_focus{false};
     bool m_pop{false};
 };

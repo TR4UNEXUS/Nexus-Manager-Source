@@ -10,6 +10,7 @@ struct Plan {
 };
 struct DeletePlan {Selection source;bool prepared{};nexus::files::Snapshot snapshot;};
 using Report=nexus::files::Report;
+Result VolumeGeneration(ui::ProgressBox*,bool usb,u64& generation);
 Result ListFiles(ui::ProgressBox*,bool usb,const std::string& path,std::vector<nexusapp::Item>&,u64& generation);
 Result PrepareTransfer(ui::ProgressBox*,const Selection&,bool destination_usb,u64 destination_generation,
     const std::string& destination_directory,bool move,Plan&,std::string& detail);

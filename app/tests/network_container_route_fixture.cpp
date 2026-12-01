@@ -22,7 +22,7 @@ struct Diagnostic{std::string text;void Clear(){text.clear();}};struct ConfigOve
 namespace container{
 struct Base{source::Base* source;char kind;s64 size;Base(source::Base* source,char kind,s64 size):source(source),kind(kind),size(size){}virtual ~Base()=default;};
 struct Nsp:Base{Nsp(source::Base* source,s64 size):Base(source,'P',size){}};
-struct Xci:Base{Xci(source::Base* source,s64 size):Base(source,'X',size){}};
+struct Xci:Base{Xci(source::Base* source,s64 size,bool):Base(source,'X',size){}};
 }
 namespace msp{Result Install(ui::ProgressBox*,source::Base*,s64){assert(false);return 1;}}
 char selected{};source::Base* seen{};s64 seen_size{};

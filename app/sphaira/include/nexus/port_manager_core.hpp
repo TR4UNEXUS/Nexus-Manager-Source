@@ -13,7 +13,7 @@ inline bool Root(std::string_view path){
     if(!files::Safe(path))return false;
     const auto p=files::Fold(std::string(path));
     for(auto root:{"/bootloader","/config","/sept","/nexus-port-manager"})if(files::Within(p,root))return false;
-    if(p=="/switch"||p=="/homebrew"||p=="/games")return false;
+    if(p=="/switch"||p=="/switch/pc ports"||p=="/homebrew"||p=="/games")return false;
     if(files::Within(p,"/atmosphere")){
         constexpr std::string_view prefix="/atmosphere/contents/";
         if(!p.starts_with(prefix)||p.size()<prefix.size()+16)return false;
@@ -28,9 +28,28 @@ inline bool Relative(std::string_view path){return !path.empty()&&path.front()!=
 inline bool Overlap(std::string a,std::string b){a=files::Fold(a);b=files::Fold(b);return files::Within(a,b)||files::Within(b,a);}
 inline std::string DefaultRoot(std::string_view nro){
     if(!Root(nro))return {};
-    if(nro.starts_with("/switch/")){const auto slash=nro.find('/',8);return std::string(nro.substr(0,slash==nro.npos?nro.size():slash));}
+    if(nro.starts_with("/switch/")){const bool pc=files::Fold(std::string(nro)).starts_with("/switch/pc ports/");const auto slash=nro.find('/',pc?std::string_view("/switch/PC Ports/").size():8);return std::string(nro.substr(0,slash==nro.npos?nro.size():slash));}
     const auto parent=files::Parent(nro);
     return Root(parent)?parent:std::string(nro);
+}
+// A connected PC may remove one scanned NRO or its immediate app directory.
+inline std::string NroRemovalTarget(std::string_view nro,bool folder){
+    const auto lower=files::Fold(std::string(nro));
+    if(!Root(nro)||!lower.ends_with(".nro")||!lower.starts_with("/switch/"))return {};
+    if(!folder)return std::string(nro);
+    const auto parent=files::Parent(nro);
+    if(!Root(parent)||!files::Fold(parent).starts_with("/switch/")||lower.find("/.")!=lower.npos)return {};
+    return parent;
+}
+inline bool OnlySelectedNro(const files::Snapshot& snapshot,std::string_view nro){
+    bool found=false;
+    for(const auto& entry:snapshot.entries){
+        if(entry.directory)continue;
+        const auto path=snapshot.root+entry.path;
+        if(path==nro)found=true;
+        else if(files::Fold(path).ends_with(".nro"))return false;
+    }
+    return found;
 }
 inline std::string ArchivePath(std::string path,const std::string& root){
     if(!Relative(path))return {};

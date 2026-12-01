@@ -58,11 +58,12 @@ struct Xci final : Base {
 
     using Partitions = std::vector<Partition>;
 
-    using Base::Base;
+    Xci(Source* source,s64 size=-1,bool rebuilt_xcz=false) : Base(source,size),m_rebuilt_xcz(rebuilt_xcz) {}
     Result GetCollections(Collections& out) override;
     Result GetRoot(Root& out);
 
 private:
+    bool m_rebuilt_xcz;
     Result ReadRootHeader(Root& out);
     Result Hfs0GetPartition(source::Base* source, s64 off, Hfs0& out, s64 container_size = -1);
     Result ReadPartitionFromHfs0(source::Base* source, const Hfs0& root, u32 index, Partition& out);

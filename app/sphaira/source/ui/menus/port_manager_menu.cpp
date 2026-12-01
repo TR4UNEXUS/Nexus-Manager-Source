@@ -38,7 +38,7 @@ struct Picker final:MenuBase {
     void Update(Controller* c,TouchInfo* t)override{MenuBase::Update(c,t);if(pending&&HasFocus()){pending=false;Refresh();}if(HasFocus()&&t->is_clicked){const auto start=selected/7*7;for(size_t n=start;n<std::min(rows.size(),start+7);++n)if(t->in_range({54,180+(n-start)*58.f,1172,54})){if(selected==n)Open();else selected=n;break;}}SetSubHeading(std::to_string(rows.empty()?0:selected+1)+" / "+std::to_string(rows.size()));}
     void Draw(NVGcontext* vg,Theme* theme)override{MenuBase::Draw(vg,theme);violet::Card(vg,{42,106,1196,533},false);Line(vg,62,118,1156,25,GetTitle());Line(vg,62,151,1156,16,std::string(usb?"USB:":"SD:")+path);const auto start=selected/7*7;
         for(size_t n=start;n<std::min(rows.size(),start+7);++n){const auto y=180+(n-start)*58.f;violet::Card(vg,{54,y,1172,54},n==selected,true);Line(vg,74,y+15,970,20,rows[n].name);Line(vg,1070,y+17,136,16,rows[n].directory?"Folder"_nx:"Select"_nx);}
-        if(rows.empty())Line(vg,72,210,1120,20,"No matching items here."_nx);Line(vg,62,605,1150,16,kind==Pick::Nro?"Select an NRO to manage its port folder and create a HOME shortcut."_nx:kind==Pick::Folder?"Open the port's exact folder, then press X to link it."_nx:"A selects a ZIP. Open a mod folder and press X to import its contents."_nx);}
+        if(rows.empty())Line(vg,72,210,1120,20,"No matching items here."_nx);Line(vg,62,605,1150,16,kind==Pick::Nro?"Select an NRO to manage its files and create a HOME shortcut."_nx:kind==Pick::Folder?"Open the port's exact folder, then press X to link it."_nx:"A selects a ZIP. Open a mod folder and press X to import its contents."_nx);}
 };
 }
 Menu::Menu(std::optional<nexusports::Port> initial):MenuBase("Ports & homebrew"_nx,MenuFlag_None),port(std::move(initial)){if(port)usb=port->usb;title_ready=R_SUCCEEDED(title::Init());Setup();
@@ -118,11 +118,11 @@ void Menu::Setup(){for(auto b:{Button::X,Button::Y,Button::R,Button::R2,Button::
 void Menu::Back(){selected=0;if(mods_page){mods_page=false;Setup();}else if(port){port.reset();Refresh();Setup();}else SetPop();}
 void Menu::Storage(){filter=(filter+1)%3;Refresh();}
 void Menu::Refresh(){selected=0;if(App::IsApplet()){status="Use the HOME app or full-memory homebrew mode."_nx;return;}
-    auto detail=std::make_shared<std::string>();if(port){if(!mods_page){status="Manage the port's files, mods and HOME shortcut separately."_nx;return;}auto found=std::make_shared<std::vector<nexusports::Mod>>();const auto item=*port;
+    auto detail=std::make_shared<std::string>();if(port){if(!mods_page){status="Manage files, mods and the HOME shortcut separately."_nx;return;}auto found=std::make_shared<std::vector<nexusports::Mod>>();const auto item=*port;
         App::Push<ProgressBox>(0,"Reading port mods"_nx,item.name,[item,found,detail](ProgressBox* p){return nexusports::ListMods(p,item,*found,*detail);},[this,found,detail](Result rc){mods.clear();status=*detail;if(R_FAILED(rc))Show(rc,*detail);else mods=std::move(*found);},ProgressBoxOption::None,nexus::safety::Operation::ReadOnly);
     }else{
         StopIcon();auto found=std::make_shared<std::vector<nexusports::Port>>();const auto selected_filter=filter;
-        App::Push<ProgressBox>(0,"Finding ports"_nx,nexus::portgrid::Filter(filter),[selected_filter,found,detail](ProgressBox* p)->Result{
+        App::Push<ProgressBox>(0,"Finding homebrew"_nx,nexus::portgrid::Filter(filter),[selected_filter,found,detail](ProgressBox* p)->Result{
             std::string availability;Result first_error{};bool scanned=false;
             for(bool source:{false,true}){if((selected_filter==1&&source)||(selected_filter==2&&!source))continue;
                 R_TRY(p->ShouldExitResult());std::vector<nexusports::Port> next;std::string note;
@@ -131,7 +131,7 @@ void Menu::Refresh(){selected=0;if(App::IsApplet()){status="Use the HOME app or 
                 scanned=true;found->insert(found->end(),std::make_move_iterator(next.begin()),std::make_move_iterator(next.end()));
             }
             std::sort(found->begin(),found->end(),[](const auto& a,const auto& b){const auto x=f::Fold(a.name),y=f::Fold(b.name);return x==y?a.usb<b.usb:x<y;});
-            *detail=availability+"Choose a port. R filters All, SD or USB."_nx;return scanned?0:first_error;
+            *detail=availability+"Choose an item. R filters All, SD or USB."_nx;return scanned?0:first_error;
         },[this,found,detail](Result rc){ports.clear();status=*detail;if(R_FAILED(rc))Show(rc,"Could not read the selected storage. Reconnect it and refresh."_nx);else ports=std::move(*found);},ProgressBoxOption::None,nexus::safety::Operation::ReadOnly);
     }}
 
@@ -154,9 +154,9 @@ void Menu::MoveCopy(){
         },[this,chosen,plan,detail](Result rc){if(R_FAILED(rc)){Show(rc,*detail);return;}App::Push<OptionBox>(*detail,"Cancel"_nx,plan->move?"Move port"_nx:"Copy port"_nx,0,[this,chosen,plan](auto answer){if(!answer||*answer!=1)return;auto report=std::make_shared<nexus::port::Report>();auto destination=std::make_shared<nexusports::Port>();App::Push<ProgressBox>(0,"Transferring port"_nx,plan->name,[chosen,plan,report,destination](ProgressBox* p){return nexusports::Transfer(p,chosen,*plan,*report,*destination);},[this,plan,report,destination](Result result){if(R_SUCCEEDED(result)){port=*destination;usb=port->usb;selected=0;Setup();}Show(result,report->Message(plan->move));});});},ProgressBoxOption::None,nexus::safety::Operation::ReadOnly);
     },true,"Copies the port and its linked data folders. No forwarder is required; HOME shortcuts are managed separately."_nx);App::Push(std::move(choices));
 }
-void Menu::RemoveFiles(){
+void Menu::RemoveFiles(bool launcher_removed){
     if(!port)return;const auto chosen=*port;
-    std::string prompt="Permanently delete "_nx+chosen.name+" from "_nx+(chosen.usb?"USB":"SD card"_nx)+"?\n\n";
+    std::string prompt=(launcher_removed?"HOME shortcut removed. Also permanently delete "_nx:"Permanently delete "_nx)+chosen.name+" from "_nx+(chosen.usb?"USB":"SD card"_nx)+"?\n\n";
     prompt+="All "_nx+std::to_string(chosen.roots.size())+" linked port folders/files will be removed.\n"_nx;
     for(size_t i=0;i<std::min<size_t>(chosen.roots.size(),3);++i)prompt+=chosen.roots[i]+"\n";
     if(chosen.roots.size()>3)prompt+="And "_nx+std::to_string(chosen.roots.size()-3)+" more shown in Linked folders.\n"_nx;
@@ -178,7 +178,7 @@ void Menu::RemoveShortcut(){
                 App::Push<ProgressBox>(0,"Removing HOME launcher"_nx,"Port folders are kept"_nx,[chosen,target,report](ProgressBox* p)->Result{
                     nexusapp::GameRemovalPlan plan;const auto rc=nexusports::PrepareShortcutRemoval(p,chosen,target,plan);
                     if(R_FAILED(rc)){report->detail=plan.detail;return rc;}return nexusapp::ApplyGameRemoval(p,plan,*report);
-                },[this,report](Result result){Show(result,report->detail);});
+                },[this,chosen,report](Result result){if(R_SUCCEEDED(result)&&report->complete&&!chosen.roots.empty()){port=chosen;RemoveFiles(true);}else Show(result,report->detail);});
             });
         },true,target==nexus::Target::Internal?"Nexus forwarders are normally installed here."_nx:"Use this if your original launcher was installed on this storage."_nx);
     App::Push(std::move(targets));
@@ -213,7 +213,8 @@ void Menu::Update(Controller* c,TouchInfo* t){
     }
     if(HasFocus()&&!port)PollIcons();SetSubHeading(std::to_string(Count()?selected+1:0)+" / "+std::to_string(Count()));
 }
-void Menu::Draw(NVGcontext* vg,Theme* theme){MenuBase::Draw(vg,theme);violet::Card(vg,{42,106,1196,533},false);Line(vg,62,117,1156,26,port?(mods_page?"Port mods / "_nx:"Manage port / "_nx)+port->name:"Ports & homebrew"_nx);Line(vg,62,151,1156,16,port?std::string(port->usb?"USB drive"_nx:"SD card"_nx)+" / "+(!port->nro.empty()?port->nro:port->roots.empty()?std::string{}:port->roots.front()):nexus::portgrid::Filter(filter));
+void Menu::Draw(NVGcontext* vg,Theme* theme){MenuBase::Draw(vg,theme);violet::Card(vg,{42,106,1196,533},false);const auto heading=mods_page?"Mods / "_nx:port&&!port->nro.empty()?"NRO / "_nx:"Port / "_nx;
+    Line(vg,62,117,1156,26,port?heading+port->name:"Ports & homebrew"_nx);Line(vg,62,151,1156,16,port?std::string(port->usb?"USB drive"_nx:"SD card"_nx)+" / "+(!port->nro.empty()?port->nro:port->roots.empty()?std::string{}:port->roots.front()):nexus::portgrid::Filter(filter));
     if(!port){
         const auto start=nexus::portgrid::Start(selected);
         for(size_t i=start;i<std::min(ports.size(),start+nexus::portgrid::PageSize);++i){const auto& item=ports[i];const auto r=nexus::portgrid::Card(i);violet::Card(vg,{r.x,r.y,r.w,r.h},i==selected,true);
@@ -223,18 +224,18 @@ void Menu::Draw(NVGcontext* vg,Theme* theme){MenuBase::Draw(vg,theme);violet::Ca
             gfx::drawText(vg,r.x+r.w-33.5f,r.y+24.5f,15,nexusdialog::Text(),item.usb?"USB":"SD",NVG_ALIGN_CENTER|NVG_ALIGN_MIDDLE);
             nvgSave(vg);nvgScissor(vg,r.x+10,r.y+157,r.w-20,39);gfx::drawTextBox(vg,r.x+10,r.y+157,17,r.w-20,nexusdialog::Text(),item.name.c_str());nvgRestore(vg);
         }
-        if(ports.empty())Line(vg,72,230,1120,20,"No ports found. Press X to add an NRO, or R to change the filter."_nx);
-        Line(vg,62,605,1150,16,ports.empty()?status:ports[selected].name+" / "+(ports[selected].usb?"USB":"SD")+" / "+(ports[selected].nro.empty()?ports[selected].roots.front():ports[selected].nro));return;
+        if(ports.empty())Line(vg,72,230,1120,20,"No homebrew found. Press X to add an NRO, or R to change the filter."_nx);
+        Line(vg,62,605,1150,16,ports.empty()?status:ports[selected].name+(ports[selected].nro.empty()?" / Port / "_nx:" / NRO / ")+(ports[selected].usb?"USB":"SD")+" / "+(ports[selected].nro.empty()?ports[selected].roots.front():ports[selected].nro));return;
     }
     const auto start=selected/7*7;
-    const char* labels[]={"Create HOME shortcut"_nx,"Manage mods"_nx,"Linked folders"_nx,"Move or copy port"_nx,"Delete port files"_nx,"Remove HOME shortcut"_nx};
-    const char* descriptions[]={"Launch the NRO from HOME"_nx,"Import a folder or ZIP, enable or restore originals"_nx,"Review or add data folders"_nx,"Transfer the port between SD and USB"_nx,"Review every folder before permanent deletion"_nx,"Keep the port files and saved progress"_nx};
+    const char* labels[]={"Create HOME shortcut"_nx,"Manage mods"_nx,"Linked folders"_nx,"Move or copy files"_nx,"Delete linked files"_nx,"Remove HOME shortcut"_nx};
+    const char* descriptions[]={"Launch the NRO from HOME"_nx,"Import a folder or ZIP, enable or restore originals"_nx,"Review or add data folders"_nx,"Transfer files between SD and USB"_nx,"Review every folder before permanent deletion"_nx,"Keep the port files and saved progress"_nx};
     for(size_t i=start;i<std::min(Count(),start+7);++i){const float y=180+(i-start)*58.f;violet::Card(vg,{54,y,1172,54},i==selected,true);std::string name,info,right;
         if(!port){name=ports[i].name;info=ports[i].nro.empty()?ports[i].roots.front():ports[i].nro;right=ports[i].application?"HOME linked"_nx:"NRO";}
         else if(mods_page){name=mods[i].name;info=mods[i].root+" / "+utils::formatSizeStorage(mods[i].bytes);right=mods[i].pending?"Recover"_nx:mods[i].active?"Enabled"_nx:"Disabled"_nx;}
         else {constexpr size_t data_actions[]={1,2,4,5};const auto action=port->nro.empty()?data_actions[i]:i;name=action==5&&port->nro.empty()?"Remove HOME application"_nx:labels[action];info=descriptions[action];right="Open"_nx;}
         Line(vg,74,y+7,955,20,name);Line(vg,74,y+33,955,14,info);Line(vg,1070,y+18,140,16,right);
     }
-    if(!Count())Line(vg,72,210,1120,20,port?"No mods imported. Press X to add a folder or ZIP."_nx:"No ports found. Press X to add an NRO."_nx);Line(vg,62,605,1150,16,status);
+    if(!Count())Line(vg,72,210,1120,20,port?"No mods imported. Press X to add a folder or ZIP."_nx:"No homebrew found. Press X to add an NRO."_nx);Line(vg,62,605,1150,16,status);
 }
 }

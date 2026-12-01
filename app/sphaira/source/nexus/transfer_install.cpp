@@ -42,7 +42,7 @@ Result InstallStream(sphaira::ui::ProgressBox* p,const InstallJob& job,nexus::in
     config.ticket_only=false;config.skip_base=false;config.skip_patch=false;config.skip_addon=false;config.skip_data_patch=false;config.skip_ticket=false;
     config.skip_nca_hash_verify=false;config.convert_to_standard_crypto=false;config.lower_master_key=false;config.lower_system_version=false;config.ignore_distribution_bit=false;
     p->SetProgressNote("Streaming from PC. Keep the connection and storage connected."_nx);
-    return sphaira::yati::InstallFromSource(p,&source,fs::FsPath(job.path),config,-1);
+    return sphaira::yati::InstallFromSource(p,&source,fs::FsPath(job.path),config,job.size?s64(job.size):-1);
 }
 }
 // UI-thread poll and destruction: never dereference a worker-owned/destroyed box.
@@ -50,13 +50,17 @@ void PollInstall(){if(!lifecycle::CanPoll())if(auto* p=progress.load())p->Reques
 void ShowNextInstall(){
     InstallJob job;if(!TakeInstall(job))return;
     auto cleanup_warning=std::make_shared<bool>(false);
-    sphaira::App::Push<sphaira::ui::ProgressBox>(0,job.usb?"Installing to USB"_nx:"Installing to SD"_nx,job.path,[job,cleanup_warning](sphaira::ui::ProgressBox* p)->Result{
+    auto diagnostic=std::make_shared<nexus::install::Diagnostic>();
+    auto title=job.display_name.empty()?activity::Name(job.path):job.display_name;
+    if(job.display_name.empty()){const auto ext=title.find_last_of('.');if(ext!=title.npos)title.resize(ext);}
+    sphaira::App::Push<sphaira::ui::ProgressBox>(0,job.usb?"Installing to USB"_nx:"Installing to SD"_nx,title,[job,cleanup_warning,diagnostic](sphaira::ui::ProgressBox* p)->Result{
+        if(!job.icon.empty())p->SetImageDataConst(job.icon);
         progress=p;struct Clear{~Clear(){progress=nullptr;}} clear;
-        nexus::install::Diagnostic diagnostic{};sphaira::yati::InstallOutcome outcome{};
+        sphaira::yati::InstallOutcome outcome{};
         const auto rc=[&]()->Result{
             R_TRY(p->ShouldExitResult());
-            if(job.stream)return InstallStream(p,job,diagnostic);
-            return sphaira::nexusapp::Install(p,job.usb,job.generation,job.path,job.usb?Target::Usb:Target::Sd,job.generation,&diagnostic,&outcome);
+            if(job.stream)return InstallStream(p,job,*diagnostic);
+            return sphaira::nexusapp::Install(p,job.usb,job.generation,job.path,job.usb?Target::Usb:Target::Sd,job.generation,diagnostic.get(),&outcome);
         }();
         // Release the FTP callback from the WORKER, never the UI completion
         // callback: Stop() can be joining that FTP worker on the UI thread.
@@ -70,9 +74,10 @@ void ShowNextInstall(){
             else activity::Get().Failure("Installed, but temporary package cleanup could not be confirmed"_nx,removed);
         }else if(!job.stream){activity::Get().Event("Temporary package kept: installation failed, stopped or skipped content."_nx);}
         nexus::Log("pc-transfer-install",rc,job.size);return rc;
-    },[streaming=bool(job.stream),cleanup_warning](Result rc){
+    },[streaming=bool(job.stream),cleanup_warning,diagnostic](Result rc){
         FinishInstall(rc);
         if(*cleanup_warning)sphaira::App::Notify("Game installed. Temporary package cleanup could not be confirmed; check transfers/install."_nx);
+        if(R_FAILED(rc) && !diagnostic->text.empty()){sphaira::App::PushErrorBox(rc,diagnostic->text);return;}
         if(R_FAILED(rc))sphaira::App::PushErrorBox(rc,streaming?"Stream install stopped. Disconnect and restart PC transfer, then resend the original package from your PC from the beginning. Some complete content may already be present; the next attempt verifies it before reuse. No full package copy was saved on the Switch."_nx:"Installation paused. The uploaded package is kept in transfers/install. Check space, keys and the connection, then retry from Install games. An upload completing on your PC does not mean the game installed successfully."_nx);
     },sphaira::ui::ProgressBoxOption::TransferLog);
 }

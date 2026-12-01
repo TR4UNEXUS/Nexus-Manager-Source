@@ -18,6 +18,7 @@ Result PrepareShortcutRemoval(ui::ProgressBox*,const Port&,nexus::Target,nexusap
 Result LinkFolder(ui::ProgressBox*,Port&,const nexusfiles::Selection&,std::string&);
 Result UnlinkFolder(ui::ProgressBox*,Port&,const std::string&,std::string&);
 Result PrepareRemoval(ui::ProgressBox*,const Port&,Removal&,std::string&);
+Result RemoveLibraryNro(ui::ProgressBox*,const Port&,nexusfiles::Report&);
 Result Remove(ui::ProgressBox*,const Removal&,std::string&);
 Result CreateShortcut(ui::ProgressBox*,Port&);
 Result ListMods(ui::ProgressBox*,const Port&,std::vector<Mod>&,std::string&);

@@ -51,6 +51,16 @@ Result Xci::ReadRootHeader(Root& out) {
     s64 offset = HFS0_ROOT_HEADER_OFFSET;
     bool declared = false;
     u64 declared_header_size{};
+    // An XCZ produced by NSZ retains the original HEAD, even though the writer
+    // lays out a fresh HFS0 at 0xf000. Validate its actual directory and bounds.
+    if(m_rebuilt_xcz && !m_source->IsStream() && m_source_size>=offset+16) {
+        u32 magic{};
+        R_TRY(ReadExact(m_source,&magic,offset,sizeof(magic)));
+        if(magic==HFS0_MAGIC) {
+            out.hfs0_offset=offset;
+            return Hfs0GetPartition(m_source,offset,out.hfs0,m_source_size-offset);
+        }
+    }
     for (const u64 prefix : {0ULL, 0x1000ULL}) {
         u8 header[0x40]{};
         const u64 at = prefix + 0x100;

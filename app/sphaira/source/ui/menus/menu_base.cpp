@@ -107,11 +107,17 @@ void MenuBase::OnFocusGained(){Widget::OnFocusGained();if(poller)poller->Pause(f
 void MenuBase::OnFocusLost(){Widget::OnFocusLost();if(poller)poller->Pause(true);}
 void MenuBase::Update(Controller* controller,TouchInfo* touch){Widget::Update(controller,touch);}
 void MenuBase::Draw(NVGcontext* vg,Theme* theme){
-    gfx::drawRect(vg,0,0,1280,720,nvgLinearGradient(vg,0,0,1280,720,nvgRGB(6,12,26),nvgRGB(16,17,36)));
-    gfx::drawRect(vg,0,0,1280,100,nvgRGBA(9,16,31,244));
+    gfx::drawRect(vg,0,0,1280,720,nvgRGB(15,19,32));
+    // The angled lines sit between the wordmark and the capacity widgets.
+    for(int i=0;i<4;++i){
+        const float x=392.f+19.f*i;
+        nvgBeginPath(vg);nvgMoveTo(vg,x,86);nvgLineTo(vg,x+68,48);
+        nvgLineTo(vg,x+91,48);nvgLineTo(vg,x+151,14);
+        nvgStrokeColor(vg,nvgRGBA(123,133,255,64-10*i));nvgStrokeWidth(vg,1);nvgStroke(vg);
+    }
     gfx::drawRect(vg,54,98,1172,1,violet::Line());
     if(nexus_logo>0)gfx::drawImage(vg,54,24,48,48,nexus_logo,8);
-    gfx::drawText(vg,118,26,26,nvgRGB(255,255,255),"NEXUS MANAGER");
+    gfx::drawText(vg,118,26,26,nvgRGB(255,255,255),"Nexus Manager");
     const std::string build_version=APP_DISPLAY_VERSION;
     const std::string edition=std::string("v")+build_version.substr(0,build_version.find(' '))+
         (App::IsApplet()?"  /  Limited memory mode"_nx:"");
@@ -121,7 +127,7 @@ void MenuBase::Draw(NVGcontext* vg,Theme* theme){
     StorageCard(vg,810,"Console"_nx,p.emmc_valid,p.emmc_free,p.emmc_total,"Unavailable"_nx,violet::Lilac());
     const char* usb_states[]={"Checking..."_nx,"Connected"_nx,"Not connected"_nx,"Firmware unavailable"_nx,"Storage error"_nx};
     StorageCard(vg,1020,"USB",p.usb_state==1,p.usb_free,p.usb_total,usb_states[std::min(p.usb_state,4u)],violet::Accent());
-    gfx::drawRect(vg,0,653,1280,67,nvgRGBA(9,16,31,244));
+    gfx::drawRect(vg,0,653,1280,67,nvgRGB(15,19,32));
     gfx::drawRect(vg,54,653,1172,1,violet::Line());
     Widget::Draw(vg,theme);
     m_scroll_sub_heading.Draw(vg,true,50,673,205,15,NVG_ALIGN_LEFT|NVG_ALIGN_TOP,violet::Lilac(),m_sub_heading);

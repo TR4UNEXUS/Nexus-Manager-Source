@@ -21,7 +21,7 @@ private:
     std::string status;
     size_t Count()const;void Refresh();void Setup();void Back();void Open();void Storage();
     void Actions();void AddNro();void Folders();void Import();void ModActions();
-    void RemoveFiles();void RemoveShortcut();void Shortcut();void DeleteMod();void MoveCopy();
+    void RemoveFiles(bool launcher_removed=false);void RemoveShortcut();void Shortcut();void DeleteMod();void MoveCopy();
     struct IconJob {nexusports::Port port;std::string key;std::vector<u8> bytes;Result result{};std::atomic_bool done{};};
     std::unique_ptr<IconJob> icon_job;Thread icon_thread{};bool icon_thread_started{};
     struct CachedIcon {int image{};u64 used{};bool title_checked{};};

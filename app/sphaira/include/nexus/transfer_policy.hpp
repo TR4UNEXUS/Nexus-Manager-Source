@@ -9,13 +9,16 @@
 #include "nexus/package.hpp"
 namespace nexus::transfer {
 inline constexpr char Root[]="/switch/nexusmanager/transfers";
-enum class Use {FilesSd,FilesUsb,InstallSd,InstallUsb,SaveDownloads,SaveUploads,GamesSd,GamesUsb,GamesInternal};
+enum class Use {FilesSd,FilesUsb,InstallSd,InstallUsb,SaveDownloads,SaveUploads,GamesSd,GamesUsb,GamesInternal,BrowseUsb,PortsSd,PortsUsb,Library,Requests};
 inline bool Exporting(Use u){return u==Use::GamesSd || u==Use::GamesUsb || u==Use::GamesInternal;}
-inline bool Usb(Use u){return u==Use::FilesUsb || u==Use::InstallUsb;}
+inline bool Usb(Use u){return u==Use::FilesUsb || u==Use::InstallUsb || u==Use::BrowseUsb || u==Use::PortsUsb;}
 inline bool Installing(Use u){return u==Use::InstallSd || u==Use::InstallUsb;}
 // Stable, distinct roots: libhaze indexes objects by their complete path.
 // Use the same names as FTP root folders so destinations mean the same thing.
 inline const char* VolumeName(Use u){switch(u){
+case Use::BrowseUsb:return "Nexus USB Browser";
+case Use::PortsSd:return "Nexus Ports SD";case Use::PortsUsb:return "Nexus Ports USB";
+case Use::Library:return "Nexus Library";case Use::Requests:return "Nexus Requests";
 case Use::FilesSd:return "3 - SD Card Files"_nx;case Use::FilesUsb:return "4 - USB Transfer Files"_nx;
 case Use::InstallSd:return "1 - Install to SD"_nx;case Use::InstallUsb:return "2 - Install to USB"_nx;
 case Use::GamesSd:return "5 - Games on SD"_nx;case Use::GamesUsb:return "6 - Games on USB"_nx;
@@ -39,11 +42,16 @@ inline std::string RetryUploadPath(std::string_view original,unsigned attempt){
     return std::string(original.substr(0,slash==original.npos?0:slash+1))+std::string(leaf.substr(0,length))+suffix+std::string(extension);
 }
 inline const char* Label(Use u){switch(u){
+case Use::BrowseUsb:case Use::PortsSd:case Use::PortsUsb:case Use::Library:case Use::Requests:return VolumeName(u);
 case Use::FilesSd:return "SD file transfer"_nx;case Use::FilesUsb:return "USB file transfer"_nx;
 case Use::InstallSd:return "Install games to SD"_nx;case Use::InstallUsb:return "Install games to USB"_nx;
 case Use::SaveDownloads:return "Download save backups"_nx;case Use::SaveUploads:return "Upload save backups"_nx;
 case Use::GamesSd:return "Installed games on SD"_nx;case Use::GamesUsb:return "Installed games on USB"_nx;case Use::GamesInternal:return "Installed games in system memory"_nx;}return "Invalid";}
 inline const char* Base(Use u){switch(u){
+case Use::BrowseUsb:return "/";
+case Use::PortsSd:case Use::PortsUsb:return "/switch/PC Ports";
+case Use::Library:return "/switch/nexusmanager/pc-library";
+case Use::Requests:return "/switch/nexusmanager/pc-requests";
 case Use::FilesSd:case Use::FilesUsb:return Root;
 case Use::InstallSd:case Use::InstallUsb:return "/switch/nexusmanager/transfers/install";
 case Use::SaveDownloads:return "/switch/nexusmanager/save-backups";
@@ -98,12 +106,17 @@ inline bool Resolve(std::string_view input,std::string& output,bool mutation=fal
     output=std::string(Root)+std::string(input);return true;
 }
 inline bool ResolveFor(Use use,std::string_view input,std::string& output,bool mutation=false,bool directory=false){
-    const auto* base=Base(use);if(!base || (mutation && (use==Use::SaveDownloads || Exporting(use))))return false;
+    const auto* base=Base(use);if(!base || (mutation && (use==Use::SaveDownloads || use==Use::BrowseUsb || use==Use::Library || Exporting(use))))return false;
     std::string checked;if(!Resolve(input,checked,mutation))return false;
     auto relative=std::string_view(checked).substr(sizeof(Root)-1);
     const bool guide=Installing(use)&&!mutation&&!directory&&relative==std::string("/")+InstallGuideName;
     if(Installing(use) && !relative.empty() && !guide && (directory || relative.find('/',1)!=relative.npos || !nexus::package::Supported(relative)))return false;
-    output=std::string(base)+std::string(relative);
+    if(use==Use::Requests&&!relative.empty()){
+        const auto leaf=relative.substr(1);
+        if(directory||leaf.size()!=42||leaf.substr(0,2)!="r-"||leaf.substr(34)!=".request"
+            ||leaf.substr(2,32).find_first_not_of("0123456789abcdef")!=leaf.npos)return false;
+    }
+    output=use==Use::BrowseUsb?(relative.empty()?"/":std::string(relative)):std::string(base)+std::string(relative);
     return output.size()<760;
 }
 inline bool ResolveVolume(Use use,std::string_view input,std::string& output,bool mutation=false,bool directory=false){
