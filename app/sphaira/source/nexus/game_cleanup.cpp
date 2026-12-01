@@ -515,7 +515,7 @@ Result ApplyTicketRemoval(ui::ProgressBox* p,const GameRemovalPlan& plan,GameRem
     R_TRY(fs::FsNativeSd().CreateDirectoryRecursively("/switch/nexusmanager"));
     FILE* log=fopen("sdmc:/switch/nexusmanager/cleanup-tickets-last.log","wb");R_UNLESS(log,MAKERESULT(Module_Libnx,LibnxError_IoError));ON_SCOPE_EXIT(fclose(log));
     R_UNLESS(fprintf(log,"REVIEWED_TICKET %s\n",HexId(&rights).c_str())>=0&&fflush(log)==0&&fsync(fileno(log))==0,MAKERESULT(Module_Libnx,LibnxError_IoError));
-    R_UNLESS(nexus::lifecycle::CanPoll()&&nexus::transfer::Active()==nexus::transfer::Mode::Off,nexus::Unavailable);
+    R_UNLESS(nexus::lifecycle::CanPoll()&&nexus::transfer::LibraryStorageAvailable(),nexus::Unavailable);
     report.started=true;const auto rc=es::DeleteTicket(rights);
     if(R_FAILED(rc)){report.detail="The system could not remove this ticket. No game files or saves were changed. Scan again before retrying."_nx;return rc;}
     report.removed=1;report.detail="Ticket removal was requested, but the final check did not finish. Scan tickets again. No game files or saves were changed."_nx;
@@ -567,6 +567,61 @@ Result ScanUnusedTickets(ui::ProgressBox* p,CleanupScan& scan){
         scan.items.push_back({CleanupKind::Ticket,Target::Internal,0,0,0,Content(id),TicketName(id,state),"No installed content on the checked storage uses this ticket. Review before removing; it may belong to an uninstalled purchase. Rights ID: "_nx+HexId(id.data())});
     }
     scan.detail=std::to_string(scan.items.size())+" unused tickets to review. Tickets used by installed files are kept. Nothing is deleted automatically. Connect any other USB library drives before removing their tickets."_nx;
+    return 0;
+}
+// The paired cleaner only offers unreferenced user NCAs. A complete game from
+// another system and an unfinished download are separate local recovery choices.
+Result ScanUnlinkedContent(ui::ProgressBox* p,Target target,CleanupScan& scan){
+    scan={};
+    Inventory inventory;
+    R_TRY(ReadInventory(p,target,inventory,false));
+    R_UNLESS(!inventory.usb_unknown,Invalid);
+    auto candidates=core::Unreferenced(inventory.references,PhysicalIds(inventory));
+    if(candidates.empty())return 0;
+    std::set<Id> mapped;
+    if(target!=Target::Internal)R_TRY(ReadUsbRoutingContent(mapped));
+    Session session(p);R_TRY(session.Open(target,false));
+    R_UNLESS(session.generation==inventory.generation,nexus::Unavailable);
+    auto header_keys=std::make_unique<keys::Keys>();
+    bool crypto=false;
+    ON_SCOPE_EXIT(if(crypto)splCryptoExit(););
+    std::set<Id> protected_ids;
+    std::vector<CleanupItem> candidates_for_review;
+    TicketRemovalState names;RememberRegistrations(inventory,names);
+    std::map<u64,std::string> labels;
+    for(const auto& id:candidates){
+        R_TRY(session.Check());
+        const auto& file=inventory.files.at(id);
+        nca::Header header{};
+        R_UNLESS(file.size>=sizeof(header),Invalid);
+        R_TRY(ReadContent(target,session.storage,file.id,inventory.generation,0,&header,sizeof(header)));
+        if(!header.IsValid()){
+            if(!crypto){R_TRY(splCryptoInitialize());crypto=true;R_TRY(keys::parse_keys(*header_keys,false));}
+            R_TRY(nca::DecryptHeader(&header,*header_keys,header));
+        }
+        R_UNLESS(header.IsValid()&&header.size==file.size&&header.content_type<=nca::ContentType_PublicData,Invalid);
+        if(header.content_type==nca::ContentType_Meta){
+            // USB inventory already inspected on-drive manifests. On SD and
+            // NAND an unregistered manifest can still own intact game files.
+            if(target!=Target::Usb){
+                fs::FsPath path;R_TRY(ncmContentStorageGetPath(&session.storage,path,sizeof(path),&file.id));
+                ncm::PackagedContentMeta meta{};std::vector<u8> ext;std::vector<NcmPackagedContentInfo> members;
+                R_TRY(nca::ParseCnmt(path,header.program_id,meta,ext,members));
+                for(const auto& member:members)protected_ids.insert(Identity(member.info.content_id));
+            }
+            continue;
+        }
+        if(mapped.contains(id)||!core::UserApplication(header.program_id))continue;
+        auto [it,inserted]=labels.try_emplace(header.program_id);
+        if(inserted){
+            Rights synthetic{};for(unsigned k=0;k<8;++k)synthetic[k]=u8(header.program_id>>(56-8*k));
+            it->second=TicketName(synthetic,names);
+        }
+        candidates_for_review.push_back({CleanupKind::Content,target,header.program_id,inventory.generation,file.size,file.id,it->second,{}});
+    }
+    std::erase_if(candidates_for_review,[&](const auto& item){return protected_ids.contains(Identity(item.content));});
+    R_TRY(session.Check());
+    scan.items=std::move(candidates_for_review);
     return 0;
 }
 Result ScanCleanup(ui::ProgressBox* p,Target target,CleanupScan& scan){
@@ -637,6 +692,14 @@ static Result PrepareGameRemoval(ui::ProgressBox* p,const CleanupItem& item,Game
     if(item.kind==CleanupKind::Game&&item.cleanup_only&&i.home.contains(item.application)){
         plan.detail="This game is now on HOME. It is no longer eligible for cleanup, so no files were removed. Use Installed games if you intentionally want to uninstall it."_nx;
         return Invalid;
+    }
+    if(item.kind==CleanupKind::Content && item.application){
+        // Recheck on-drive manifests and routing immediately before mutation.
+        CleanupScan current;R_TRY(ScanUnlinkedContent(p,item.target,current));
+        R_UNLESS(std::any_of(current.items.begin(),current.items.end(),[&](const auto& row){
+            return Identity(row.content)==Identity(item.content)&&row.application==item.application&&
+                   row.bytes==item.bytes&&row.generation==item.generation;
+        }),Invalid);
     }
     std::set<Id> ids;
     if(item.kind==CleanupKind::Placeholder){const auto found=i.placeholders.find(Identity(item.content));R_UNLESS(found!=i.placeholders.end()&&found->second==item.bytes,Invalid);plan.bytes=found->second;plan.files=1;}

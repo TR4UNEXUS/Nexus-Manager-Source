@@ -78,13 +78,18 @@ void Menu::Update(Controller* c,TouchInfo* touch){
     if(mode==Mode::Transfer&&HasFocus()&&nexus::transfer::Active()==nexus::transfer::Mode::PairedWifi){
         if(auto job=nexus::directupload::links.Take()){
             auto detail=std::make_shared<std::string>();
-            App::Push<ProgressBox>(0,"Direct Play"_nx,"Adding game to HOME"_nx,[job=*job,detail](ProgressBox* p){
+            App::Push<ProgressBox>(0,(job->cleanup_scan||job->cleanup_apply)?"Clean up"_nx:(job->paste||job->remove_file)?"File manager"_nx:(job->mod||job->remove_mod)?"Game mods"_nx:"Direct Play"_nx,job->cleanup_scan?"Checking unused game files and tickets"_nx:job->cleanup_apply?"Removing selected items"_nx:job->remove_file?"Deleting selected files"_nx:job->paste?"Pasting files"_nx:job->remove_mod?"Deleting selected mod"_nx:job->mod?"Registering game mod"_nx:"Adding game to HOME"_nx,[job=*job,detail](ProgressBox* p)->Result{
+                if(job.cleanup_scan||job.cleanup_apply)return nexus::transfer::PairedCleanup(p,job.folder,job.cleanup_scan,*detail);
+                if(job.remove_file)return nexus::transfer::RemoveBrowserItem(p,job.folder,*detail);
+                if(job.paste)return nexus::transfer::PasteFiles(p,job.folder,*detail);
+                if(job.remove_mod)return nexus::transfer::RemoveListedMod(p,job.folder,*detail);
+                if(job.mod)return nexus::transfer::RegisterUploadedMod(p,job.folder,job.family,job.generation,*detail);
                 return nexus::transfer::LinkUploadedFolder(p,job.folder,job.family,job.generation,*detail);
             },[detail](Result rc){
                 char status[32];std::snprintf(status,sizeof(status),"FAILED %08X",unsigned(rc));
                 nexus::directupload::links.Finish(R_SUCCEEDED(rc)?"DONE":status);
                 if(R_FAILED(rc))App::PushErrorBox(rc,*detail);
-            },ProgressBoxOption::None,nexus::safety::Operation::MayWrite);
+            },ProgressBoxOption::None,job->cleanup_scan?nexus::safety::Operation::ReadOnly:nexus::safety::Operation::MayWrite);
             return;
         }
         if(auto item=nexusapp::exchange::TakePairedRemoval()){

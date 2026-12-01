@@ -16,6 +16,7 @@ Result UsbImportPending(bool& pending);
 Result ImportUsbLibrary(ui::ProgressBox*,const UsbImportScan&,UsbImportResult&,bool quick_pc_import=false);
 Result RestoreUsbImport(ui::ProgressBox*,UsbImportResult&);
 void DisplayUsbImport();
+void DisplaySharedUsbLibrary();
 void DisplayPcUsbImport(u64 only_application=0);
 bool DispatchPcRemovals();
 void AddPcGames(std::shared_ptr<UsbImportScan> scan);

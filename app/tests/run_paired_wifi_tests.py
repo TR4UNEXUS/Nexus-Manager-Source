@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory() as directory:
                     time.sleep(.05)
             else:
                 raise AssertionError("No discovery response")
-            for verb in ("HELLO", "REMOVEGAME", "REMOVESTATUS"):
+            for verb in ("HELLO", "REMOVEGAME", "REMOVESTATUS", "GAMESDCARD", "GAMEUSERCARD"):
                 assert request(fingerprint, secrets.token_hex(32), verb) == b"DENIED"
             if first:
                 code = re.search(r"Pairing code (\d{6})", prompt)[1]

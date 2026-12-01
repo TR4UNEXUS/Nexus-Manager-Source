@@ -236,6 +236,17 @@ using sphaira::App;
 using sphaira::ui::OptionBox;
 // FIRMWARE_RECOVERY_PRODUCTION
 }
+namespace nexus{
+struct Status{u64 generation{31};bool Available()const{return true;}};
+struct Client{Result Check(u64 generation){return generation==31?0:Fault;} Result Query(Status&){return 0;}};
+}
+namespace sphaira::ui{struct ProgressScope{ProgressScope(ProgressBox*,size_t,size_t){}};}
+namespace sphaira::nexusapp{
+struct PcDirectPlay{std::string name;u64 generation{},family{};};
+std::shared_ptr<std::vector<PcDirectPlay>> TakeDetectedDirectPlay(){return {};}
+Result ListPcDirectPlay(u64,std::vector<PcDirectPlay>&){return 0;}
+Result ImportPcDirectPlay(ui::ProgressBox*,const PcDirectPlay&,std::string&){return Fault;}
+}
 // USB_IMPORT_UI_PRODUCTION
 namespace networkcheck {
 using u32=std::uint32_t;using Connection=nexus::network::Connection;

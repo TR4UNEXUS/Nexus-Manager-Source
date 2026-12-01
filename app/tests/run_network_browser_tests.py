@@ -12,5 +12,5 @@ with tempfile.TemporaryDirectory(prefix='nexus-fullscreen-browser-') as director
     folder=Path(directory);test=folder/'test.cpp';test.write_text(fixture)
     for opt in ('-O0','-O2'):
         binary=folder/('browser'+opt)
-        subprocess.run(['g++','-std=c++20',opt,'-UNDEBUG','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fsanitize=undefined','-I',str(root/'sphaira/include'),str(test),'-o',str(binary)],check=True)
+        subprocess.run(['g++','-include',str(root/'sphaira/include/nexus/localize.hpp'),'-std=c++20',opt,'-UNDEBUG','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fsanitize=undefined','-I',str(root/'sphaira/include'),str(test),'-o',str(binary)],check=True)
         subprocess.run([str(binary)],check=True)

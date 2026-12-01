@@ -36,7 +36,7 @@ public:
 Result InstallStream(sphaira::ui::ProgressBox* p,const InstallJob& job,nexus::install::Diagnostic& diagnostic){
     nexus::Log("install-ftp-stream",0,job.usb?1:0);
     FtpSource source(job.stream,p);sphaira::yati::ConfigOverride config{};
-    config.nexus_target=job.usb?Target::Usb:Target::Sd;
+    config.nexus_target=job.destination;
     config.nexus_destination_generation=job.usb?job.generation:0;config.diagnostic=&diagnostic;
     config.quick_usb_final_verify=job.usb;
     config.ticket_only=false;config.skip_base=false;config.skip_patch=false;config.skip_addon=false;config.skip_data_patch=false;config.skip_ticket=false;
@@ -53,14 +53,14 @@ void ShowNextInstall(){
     auto diagnostic=std::make_shared<nexus::install::Diagnostic>();
     auto title=job.display_name.empty()?activity::Name(job.path):job.display_name;
     if(job.display_name.empty()){const auto ext=title.find_last_of('.');if(ext!=title.npos)title.resize(ext);}
-    sphaira::App::Push<sphaira::ui::ProgressBox>(0,job.usb?"Installing to USB"_nx:"Installing to SD"_nx,title,[job,cleanup_warning,diagnostic](sphaira::ui::ProgressBox* p)->Result{
+    sphaira::App::Push<sphaira::ui::ProgressBox>(0,job.destination==Target::Internal?"Installing to system memory"_nx:job.usb?"Installing to USB"_nx:"Installing to SD"_nx,title,[job,cleanup_warning,diagnostic](sphaira::ui::ProgressBox* p)->Result{
         if(!job.icon.empty())p->SetImageDataConst(job.icon);
         progress=p;struct Clear{~Clear(){progress=nullptr;}} clear;
         sphaira::yati::InstallOutcome outcome{};
         const auto rc=[&]()->Result{
             R_TRY(p->ShouldExitResult());
             if(job.stream)return InstallStream(p,job,*diagnostic);
-            return sphaira::nexusapp::Install(p,job.usb,job.generation,job.path,job.usb?Target::Usb:Target::Sd,job.generation,diagnostic.get(),&outcome);
+            return sphaira::nexusapp::Install(p,job.usb,job.generation,job.path,job.destination,job.generation,diagnostic.get(),&outcome);
         }();
         // Release the FTP callback from the WORKER, never the UI completion
         // callback: Stop() can be joining that FTP worker on the UI thread.

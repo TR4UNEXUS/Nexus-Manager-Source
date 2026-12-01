@@ -12,7 +12,7 @@ try {
     $batch=Get-Content sphaira/include/nexus/batch.hpp -Raw
     $manager=Get-Content sphaira/source/nexus/manager.cpp -Raw
     foreach($type in @('Nsp','Xci')) {
-        if($yati -notmatch "make_unique<container::$type>\(source, source_size\)") {throw "$type lost source-size bounds"}
+        if($yati -notmatch "make_unique<container::$type>\(source, source_size(?:,kind==nexus::package::Kind::Xcz)?\)") {throw "$type lost source-size bounds"}
     }
     if($batch -notmatch 'package::Supported' -or $yati -notmatch 'package::Classify') {throw 'UI and parser classifiers differ'}
     if($manager -notmatch 'InstallFromSource\(p,&source,path,cfg,size\)' -or $manager -notmatch 'run\(src,src.Size\(\)\)' -or $manager -notmatch 'InstallFromFile\(') {throw 'Source route missing'}

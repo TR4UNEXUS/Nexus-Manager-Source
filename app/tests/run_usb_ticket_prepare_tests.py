@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory(prefix='nexus-prepare-tests-') as tmp:
     path = Path(tmp)
     (path / 'tests.cpp').write_text(fixture + '\n' + header + '\n' + source + '\n' + cases)
     for opt in ('-O0', '-O2'):
-        subprocess.run(['g++', '-std=c++20', '-Wall', '-Wextra', '-Werror',
+        subprocess.run(['g++','-include',str(root/'sphaira/include/nexus/localize.hpp'), '-std=c++20', '-Wall', '-Wextra', '-Werror',
                         '-Wno-deprecated-declarations', '-fsanitize=undefined', '-fno-sanitize-recover=all',
                         opt, str(path / 'tests.cpp'), '-lcrypto', '-o', str(path / 'tests')], check=True)
         subprocess.run([str(path / 'tests')], check=True)

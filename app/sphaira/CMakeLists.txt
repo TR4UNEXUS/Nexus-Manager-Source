@@ -35,7 +35,7 @@ option(ENABLE_DEVOPTAB_WEBDAV "" OFF)
 # it also adds 230k to binary size, and i don't think anyone will use it.
 option(ENABLE_DEVOPTAB_SFTP "" OFF)
 
-set(sphaira_VERSION 0.2.63)
+set(sphaira_VERSION 0.2.68)
 
 project(sphaira
     VERSION ${sphaira_VERSION}
@@ -98,8 +98,10 @@ add_executable(sphaira
     source/nexus/manager.cpp
     source/nexus/saltynx.cpp
     source/nexus/game_cleanup.cpp
+    source/nexus/paired_cleanup.cpp
     source/nexus/library_exchange.cpp
     source/nexus/direct_upload.cpp
+    source/nexus/shared_library.cpp
     source/nexus/manager_tools.cpp
     source/nexus/file_manager.cpp
     source/ui/menus/manager_tools_menu.cpp
@@ -120,6 +122,7 @@ add_executable(sphaira
     source/nexus/home_badges.cpp
     source/nexus/completion.cpp
     source/nexus/move_checkpoint.cpp
+    source/nexus/mod_contents.cpp
     source/nexus/mods.cpp
     source/nexus/port_manager.cpp
     source/ui/menus/port_manager_menu.cpp

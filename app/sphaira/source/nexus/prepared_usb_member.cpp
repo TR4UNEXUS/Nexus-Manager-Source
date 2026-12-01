@@ -173,7 +173,7 @@ Result PreparedUsbMember::Begin(Client& io,u64 gen,const NcmContentId& content,c
 // content preparation. Its destination is published with a no-replace rename.
 Result PreparedUsbMember::BeginPackage(Client& io,u64 gen,const std::string& dest,u64 length,const Check& check) {
     R_UNLESS(!usb && gen && length && length<=INT64_MAX && files::Safe(dest) &&
-             package::Classify(dest)==package::Kind::Nsp,Invalid);
+             (package::Classify(dest)==package::Kind::Nsp || package::Classify(dest)==package::Kind::Xci),Invalid);
     usb=&io;generation=gen;size=length;canonical=dest;package_mode=true;
     sha256ContextCreate(&package_hash);
     const auto folded=files::Fold(dest);
@@ -186,7 +186,7 @@ Result PreparedUsbMember::BeginPackage(Client& io,u64 gen,const std::string& des
 
 Result PreparedUsbMember::PublishPackage(const std::vector<u8>& header,const Check& check,const Progress& progress) {
     R_UNLESS(package_mode && !temporary.empty() && written==size && !header.empty() && header.size()<=size &&
-             package::Classify(canonical)==package::Kind::Nsp,Invalid);
+             (package::Classify(canonical)==package::Kind::Nsp || package::Classify(canonical)==package::Kind::Xci),Invalid);
     R_TRY(usb->Flush(generation));
     Info info{};R_TRY(usb->Stat(generation,temporary,info));
     R_UNLESS(!info.directory && info.size==size,Invalid);

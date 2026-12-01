@@ -203,6 +203,8 @@ Result ValidatePcTicketReceipt(nexus::Client&,const PcRemoval&,const std::set<u6
 Result ReadPcReceipt(nexus::Client& client,const PcRemoval&,nexus::pc::Receipt& r,Digest& digest,nexus::pc::Receipt* fresh=nullptr){R_UNLESS(client.connected,Invalid);if(fresh)*fresh=pc_fresh;r=pc_receipt;digest={};return 0;}
 Result ReadUsbRoutingContent(std::set<Id>& out){out=pc_routes;return 0;}
 Result RemoveUnusedGameTickets(ui::ProgressBox*,Session&,u64,const std::set<u64>&,GameRemovalReport&){return 0;}
+std::vector<CleanupItem> verified_orphans;
+Result ScanUnlinkedContent(ui::ProgressBox*,Target,CleanupScan& scan){scan.items=verified_orphans;return 0;}
 // FUNCTIONS_PRODUCTION
 #undef fopen
 }
@@ -382,6 +384,10 @@ int main(){using namespace sphaira::nexusapp;sphaira::ui::ProgressBox p;
     // removals, keeps shared NCAs and never grows the approved selection.
     Reset();CleanupItem loose;loose.kind=CleanupKind::Content;loose.target=Target::Sd;loose.content=Content(I(5));loose.bytes=500;
     CleanupItem partial=loose;partial.kind=CleanupKind::Placeholder;partial.content=Content(I(8));partial.bytes=800;
+    auto titled=loose;titled.application=app;verified_orphans={titled};
+    assert(!PreviewGameRemoval(&p,titled,plan));verified_orphans.clear();
+    assert(ApplyGameRemoval(&p,plan,report)!=0&&live.files.contains(I(5))&&!deletes);
+    Reset();
     CleanupBatchPlan batch;CleanupBatchReport batch_report;
     assert(!PreviewCleanupBatch(&p,{Item(),loose,partial},batch)&&batch.ready==3&&batch.files==5);
     assert(!deletes&&!ApplyCleanupBatch(&p,batch,batch_report)&&batch_report.removed==3&&live.files.size()==1&&live.files.contains(I(4))&&live.placeholders.empty());

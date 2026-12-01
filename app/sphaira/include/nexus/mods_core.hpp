@@ -35,6 +35,7 @@ struct Plan {
     std::vector<Change> changes;
 };
 bool Title(const std::string&,uint64_t* out=nullptr);
+std::string ToolboxName(const Bytes& json,const std::string& folder_id);
 bool BuildIndex(IO&,const std::string& root,const std::string& title,const Bytes& token,Bytes&,uint64_t& bytes,size_t& files);
 bool Scan(IO&,const std::string& atmosphere,std::vector<Candidate>&);
 bool Prepare(IO&,const Candidate&,bool exefs,Plan&);

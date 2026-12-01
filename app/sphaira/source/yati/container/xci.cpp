@@ -3,6 +3,8 @@
 #include "log.hpp"
 
 #include <cstring>
+#include <algorithm>
+#include <array>
 #include <limits>
 
 namespace sphaira::yati::container {
@@ -51,16 +53,6 @@ Result Xci::ReadRootHeader(Root& out) {
     s64 offset = HFS0_ROOT_HEADER_OFFSET;
     bool declared = false;
     u64 declared_header_size{};
-    // An XCZ produced by NSZ retains the original HEAD, even though the writer
-    // lays out a fresh HFS0 at 0xf000. Validate its actual directory and bounds.
-    if(m_rebuilt_xcz && !m_source->IsStream() && m_source_size>=offset+16) {
-        u32 magic{};
-        R_TRY(ReadExact(m_source,&magic,offset,sizeof(magic)));
-        if(magic==HFS0_MAGIC) {
-            out.hfs0_offset=offset;
-            return Hfs0GetPartition(m_source,offset,out.hfs0,m_source_size-offset);
-        }
-    }
     for (const u64 prefix : {0ULL, 0x1000ULL}) {
         u8 header[0x40]{};
         const u64 at = prefix + 0x100;
@@ -71,14 +63,33 @@ Result Xci::ReadRootHeader(Root& out) {
         u64 root{}, header_size{}, absolute{};
         std::memcpy(&root, header+0x30, sizeof(root));
         std::memcpy(&header_size, header+0x38, sizeof(header_size));
-        R_UNLESS(root >= 0x200 && header_size >= sizeof(Hfs0Header) &&
+        if(m_rebuilt_xcz && (root < 0x200 || root > u64(INT64_MAX)-prefix ||
+            (m_source_size >= 0 && root+prefix > u64(m_source_size)))) break;
+        R_UNLESS(root >= 0x200 && (m_rebuilt_xcz || header_size >= sizeof(Hfs0Header)) &&
             Add(prefix, root, absolute) && absolute <= u64(INT64_MAX) &&
-            header_size <= u64(INT64_MAX)-absolute, Result_XciInvalidHeader);
-        R_UNLESS(m_source_size < 0 || (absolute <= u64(m_source_size) && header_size <= u64(m_source_size)-absolute), Result_XciInvalidHeader);
+            (m_rebuilt_xcz || header_size <= u64(INT64_MAX)-absolute), Result_XciInvalidHeader);
+        R_UNLESS(m_source_size < 0 || (absolute <= u64(m_source_size) && (m_rebuilt_xcz || header_size <= u64(m_source_size)-absolute)), Result_XciInvalidHeader);
         offset = absolute;
         declared = true;
         declared_header_size = header_size;
         break;
+    }
+    if (m_rebuilt_xcz) {
+        // The compressor copies HEAD but writes a new table. On a network
+        // stream every probe must move forward and consume its header only once.
+        std::array<s64,3> candidates{HFS0_ROOT_HEADER_OFFSET,offset,HFS0_ROOT_HEADER_OFFSET_WITH_KEY_AREA};
+        if (m_source->IsStream()) std::sort(candidates.begin(),candidates.end());
+        for (size_t i=0;i<candidates.size();++i) {
+            const auto at=candidates[i];
+            if(std::find(candidates.begin(),candidates.begin()+i,at)!=candidates.begin()+i)continue;
+            if(m_source_size>=0 && at>m_source_size-s64(sizeof(Hfs0Header)))continue;
+            auto rc=Hfs0GetPartition(m_source,at,out.hfs0,m_source_size<0?-1:m_source_size-at,true);
+            if(rc==Result_XciBadMagic)continue;
+            R_TRY(rc);
+            out.hfs0_offset=at;
+            R_SUCCEED();
+        }
+        return Result_XciBadMagic;
     }
     const auto read = [&]() -> Result {
         R_UNLESS(m_source_size < 0 || offset <= m_source_size, Result_XciInvalidHeader);
@@ -129,7 +140,7 @@ Result Xci::GetCollections(Collections& out) {
     R_SUCCEED();
 }
 
-Result Xci::Hfs0GetPartition(source::Base* source, s64 off, Hfs0& out, s64 container_size) {
+Result Xci::Hfs0GetPartition(source::Base* source, s64 off, Hfs0& out, s64 container_size, bool xcz_root) {
     out = {};
     R_UNLESS(off >= 0, Result_XciInvalidHeader);
     u64 limit{};
@@ -150,14 +161,21 @@ Result Xci::Hfs0GetPartition(source::Base* source, s64 off, Hfs0& out, s64 conta
     R_TRY(ReadExact(source, out.file_table.data(), table_off, table_size));
     std::vector<char> names(out.header.string_table_size);
     R_TRY(ReadExact(source, names.data(), strings_off, names.size()));
-    for (const auto& file : out.file_table) {
+    for (auto& file : out.file_table) {
         R_UNLESS(file.name_offset < names.size(), Result_XciInvalidHeader);
         const char* name = names.data() + file.name_offset;
         R_UNLESS(*name && std::memchr(name, '\0', names.size()-file.name_offset), Result_XciInvalidHeader);
         u64 begin{}, end{};
         R_UNLESS(Add(data_off, file.data_offset, begin) && Add(begin, file.data_size, end) &&
             end <= static_cast<u64>(INT64_MAX), Result_XciInvalidHeader);
-        R_UNLESS(container_size < 0 || end <= limit, Result_XciInvalidHeader);
+        // The XCZ writer advances to the next sector even when already aligned.
+        // Nested game members still have to fit in the actual bytes on disk.
+        if (xcz_root && container_size>=0 && begin<=limit && end>limit &&
+            !(file.data_size%0x200) && end-limit<=0x200) {
+            file.data_size=limit-begin;
+        } else {
+            R_UNLESS(container_size < 0 || end <= limit, Result_XciInvalidHeader);
+        }
         out.string_table.emplace_back(name);
     }
     out.data_offset = data_off;

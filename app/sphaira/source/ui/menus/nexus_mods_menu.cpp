@@ -7,16 +7,31 @@
 #include "app.hpp"
 #include "utils/utils.hpp"
 namespace sphaira::ui::menu::nexusmenu {
-void Menu::BrowseMods(){page=Page::ModFolders;usb_source=true;generation=0;path="/";files.clear();Refresh();}
+void Menu::DeleteListedMod(const modcontents::Row& row){
+    if(row.review.empty())return;
+    const auto location=std::string(row.usb?"USB:":"SD:")+row.path;
+    auto prompt=std::string("Delete this mod component?\n\n"_nx)+location+"\n"+utils::formatSizeStorage(row.bytes);
+    if(row.kind=="USB mod link")prompt+="\nOnly the SD link will be removed. The USB mod files stay on the drive."_nx;
+    App::Push<OptionBox>(prompt,"Cancel"_nx,"Delete"_nx,0,[this,row](auto choice){
+        if(!choice||*choice!=1)return;auto detail=std::make_shared<std::string>();
+        App::Push<ProgressBox>(0,"Deleting mod"_nx,row.path,[row,detail](ProgressBox* p){return modcontents::Remove(p,row,*detail);},
+            [this,detail](Result rc){refresh_pending=true;if(R_FAILED(rc))Report(rc,*detail);else App::Notify("Mod removed."_nx);});
+    });
+}
 void Menu::ModActions(){
-    if(selected>=mods.size())return;
-    const auto c=mods[selected];auto options=std::make_unique<Sidebar>(c.name,c.registered?"Registered / refresh safely"_nx:"Not registered"_nx,Sidebar::Side::RIGHT);
-    if(c.romfs)options->Add<SidebarEntryCallback>("Review USB game data (RomFS)"_nx,[this,c]{ReviewMod(c,false);});
-    if(c.exefs)options->Add<SidebarEntryCallback>(c.romfs?"Review game data + ExeFS"_nx:"Review ExeFS cache"_nx,[this,c]{ReviewMod(c,true);});
-    if(c.ips)options->Add<SidebarEntryCallback>("Review this IPS group"_nx,[this,c]{ReviewMod(c,false);});
-    options->Add<SidebarEntryCallback>("What gets registered?"_nx,[c]{
-        App::Push<OptionBox>("USB Mods\n\n"_nx+c.path+"\n\nRomFS stays on USB; a small index is written to SD. Selected ExeFS/IPS files are cached on SD. IPS is matched by its original build-ID filename, not assigned to a game by folder name.\n\nBoot files, system modules, cheats, KIPs and configuration files are excluded. Requires Nexus USB Mods M2 firmware."_nx,"Back"_nx,"OK",0,[](auto){});
-    });App::Push(std::move(options));
+    if(selected>=mod_listing.rows.size())return;
+    const auto r=mod_listing.rows[selected];
+    auto options=std::make_unique<Sidebar>(r.kind,std::string(r.usb?"USB:":"SD:")+r.path,Sidebar::Side::RIGHT);
+    if(r.directory)options->Add<SidebarEntryCallback>("Browse files"_nx,[this,r]{mod_browse_root=path=r.path;usb_source=r.usb;generation=r.usb?r.generation:0;page=Page::ModFolders;Refresh();},true);
+    if(r.usb && (r.kind=="RomFS"||r.kind=="ExeFS")&&!r.review.empty()){
+        options->Add<SidebarEntryCallback>("Review USB registration"_nx,[this,r]{
+            generation=r.generation;const auto dir=nexus::files::Parent(r.path);
+            nexus::mods::Candidate c{r.title,dir,r.title,r.kind=="RomFS",r.kind=="ExeFS"};ReviewMod(c,c.exefs);
+        });
+    }
+    options->Add<SidebarEntryCallback>("Details"_nx,[r]{App::Push<OptionBox>(std::string(r.usb?"USB:":"SD:")+r.path+"\n"+r.kind+" · "+(r.measured?utils::formatSizeStorage(r.bytes):"Size unavailable"_nx),"Back"_nx,[](auto){});});
+    if(!r.review.empty())options->Add<SidebarEntryCallback>("Delete mod"_nx,[this,r]{DeleteListedMod(r);},true);
+    App::Push(std::move(options));
 }
 void Menu::ReviewMod(const nexus::mods::Candidate& c,bool exefs){
     const auto gen=generation;auto plan=std::make_shared<nexus::mods::Plan>();auto detail=std::make_shared<std::string>();

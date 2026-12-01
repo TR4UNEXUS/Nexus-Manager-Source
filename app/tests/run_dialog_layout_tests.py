@@ -28,5 +28,5 @@ with tempfile.TemporaryDirectory(prefix='nexus-modal-layout-') as directory:
     subprocess.run(['gcc','-O2','-DNVG_NO_STB',*includes,'-c',str(root/'vendor/nanovg/source/nanovg.c'),'-o',str(obj)],check=True)
     for opt in ('-O0','-O2'):
         binary=work/('dialog'+opt)
-        subprocess.run(['g++','-std=c++20',opt,'-UNDEBUG','-Wall','-Wextra','-Wno-unused-parameter','-Wno-sign-compare','-Wno-misleading-indentation',*includes,str(test),str(obj),'-lm','-o',str(binary)],check=True)
+        subprocess.run(['g++','-include',str(root/'sphaira/include/nexus/localize.hpp'),'-std=c++20',opt,'-UNDEBUG','-Wall','-Wextra','-Wno-unused-parameter','-Wno-sign-compare','-Wno-misleading-indentation',*includes,str(test),str(obj),'-lm','-o',str(binary)],check=True)
         subprocess.run([str(binary),str(font)],check=True)

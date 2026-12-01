@@ -15,6 +15,7 @@ Result ListFiles(ui::ProgressBox*,bool usb,const std::string& path,std::vector<n
 Result PrepareTransfer(ui::ProgressBox*,const Selection&,bool destination_usb,u64 destination_generation,
     const std::string& destination_directory,bool move,Plan&,std::string& detail);
 Result Transfer(ui::ProgressBox*,const Plan&,Report&);
+std::string ReviewIdentity(bool usb,u64 generation,const nexus::files::Snapshot&);
 Result PrepareDelete(ui::ProgressBox*,const Selection&,DeletePlan&,std::string& detail);
 Result Delete(ui::ProgressBox*,const DeletePlan&,Report&);
 std::string TransferPreview(const Plan&);

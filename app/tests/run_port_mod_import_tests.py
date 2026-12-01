@@ -30,7 +30,7 @@ constexpr Result Bad=99;
 #define R_FAILED(x) ((x)!=0)
 namespace core=nexus::ports;namespace f=nexus::files;
 namespace ui {
-struct ProgressBox {nexus::TaskProgress state;unsigned last{};
+struct ProgressBox {void UpdateTransferBytes(u64 n,u64 total){assert(n<=total);} nexus::TaskProgress state;unsigned last{};
  void NewTransfer(const std::string&){}
  void UpdateTransfer(u64 done,u64 total){state.Set(done,total);assert(state.value>=last&&state.value<10000);last=state.value;}
 };

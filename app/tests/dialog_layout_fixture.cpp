@@ -51,7 +51,7 @@ namespace nexus::presentation {std::string Message(const char*,const std::string
 // DIALOG
 namespace sphaira::ui {
 struct ScrollingText{void Draw(NVGcontext* vg,bool,float x,float y,float width,float size,int align,const NVGcolor& color,const std::string& text){nvgSave(vg);nvgIntersectScissor(vg,x,0,width,720);gfx::drawText(vg,x,y,size,color,text.c_str(),align);nvgRestore(vg);}};
-struct SidebarEntryBase {Vec4 m_pos{910,170,310,70};std::string m_title,m_info,m_depends_info;ScrollingText m_scolling_title,m_scolling_info_title,m_scolling_value;bool HasFocus(){return true;}bool IsEnabled(){return true;}void Draw(NVGcontext*,Theme*,const Vec4&,bool);void DrawEntry(NVGcontext*,Theme*,const std::string&,const std::string&,bool);};
+struct SidebarEntryBase {bool m_inline_description{};Vec4 m_pos{910,170,310,70};std::string m_title,m_info,m_depends_info;ScrollingText m_scolling_title,m_scolling_info_title,m_scolling_value;bool HasFocus(){return true;}bool IsEnabled(){return true;}void Draw(NVGcontext*,Theme*,const Vec4&,bool);void DrawEntry(NVGcontext*,Theme*,const std::string&,const std::string&,bool);};
 }
 // SIDEBAR_DRAW
 // OPTION_HEADER

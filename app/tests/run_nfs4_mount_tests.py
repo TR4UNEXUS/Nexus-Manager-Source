@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory(prefix='nexus-nfs4-mount-') as directory:
         binary=work/('mount'+optimization)
         subprocess.run(['gcc','-std=c11',optimization,'-g','-UNDEBUG','-Wall','-Wextra','-Werror',
             '-Wno-unused-parameter','-Wno-sign-compare','-fsanitize=address,undefined','-fno-sanitize-recover=all',
-            '-fno-omit-frame-pointer',str(generated),'-o',str(binary)],check=True)
+            '-fno-omit-frame-pointer','-no-pie',str(generated),'-o',str(binary)],check=True)
         if args.legacy_source:
             with tempfile.TemporaryFile() as errors:
                 result=subprocess.run([str(binary),'legacy'],stdout=subprocess.DEVNULL,stderr=errors,timeout=10,

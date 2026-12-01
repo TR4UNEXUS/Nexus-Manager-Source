@@ -30,7 +30,7 @@ struct Record{Key key;u64 application;std::set<Id> ids;};
 struct File{u64 size;};
 struct Inventory{Target target;u64 generation;std::vector<Record> records;std::map<Id,File> files;};
 Inventory disks[3];Result errors[3]{};
-struct Session{Target target;u64 generation=42;ui::ProgressBox* p;explicit Session(ui::ProgressBox* box):p(box){};Result Open(Target t){target=t;return errors[int(t)];}Result Check(){return p->ShouldExitResult();}};
+struct Session{Target target;u64 generation=42;ui::ProgressBox* p;explicit Session(ui::ProgressBox* box):p(box){};Result Open(Target t,bool=true){target=t;return errors[int(t)];}Result Check(){return p->ShouldExitResult();}};
 Result Database(Session& s,Inventory& i){i.records=disks[int(s.target)].records;return 0;}
 Result PhysicalFiles(Session& s,Inventory& i,bool sizes=true){assert(sizes);i.files=disks[int(s.target)].files;return 0;}
 const char* cleanup_stage="test";

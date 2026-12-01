@@ -24,15 +24,15 @@ namespace ui {struct ProgressBox{Result ShouldExitResult(){return fake::cancel;}
 struct App {
  template<class Box,class Work,class Done>static void Push(int,const char*,const std::string& title,Work work,Done done,ui::ProgressBoxOption){assert(title=="Demo game");Box p;done(work(&p));}
  static void Notify(const char*){++fake::notified;}
- static void PushErrorBox(Result,const char*){++fake::errors;}
+ static void PushErrorBox(Result,const std::string&){++fake::errors;}
 };
 }
 namespace nexus {
-enum class Target{Sd,Usb};namespace install{struct Diagnostic{};}
+enum class Target{Sd,Usb,Internal};namespace install{struct Diagnostic{std::string text;};}
 void Log(const char*,Result,u64){}
 namespace transfer {
 struct FtpStream {static constexpr Result Aborted=90;Result result=99;void Complete(Result rc){result=rc;}};
-struct InstallJob{bool usb{};u64 generation{},size{};std::string path;std::shared_ptr<FtpStream> stream;u64 upload_id{};std::string display_name;std::vector<uint8_t> icon;};
+struct InstallJob{bool usb{};u64 generation{},size{};std::string path;std::shared_ptr<FtpStream> stream;u64 upload_id{};std::string display_name;std::vector<uint8_t> icon;Target destination{Target::Sd};};
 InstallJob next;
 std::atomic<sphaira::ui::ProgressBox*> progress{};
 bool TakeInstall(InstallJob& out){if(!fake::queued)return false;fake::queued=false;out=next;return true;}

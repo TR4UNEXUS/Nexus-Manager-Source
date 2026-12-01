@@ -41,8 +41,10 @@ assert 'name_line({128,y,736,56}' in source and 'BoundedLine(vg,{888,y,320,56}' 
 assert 128 + 736 + 24 == 888 and 888 + 320 == 1208
 assert 'name_line({text_x,y,976-text_x,56}' in source and 'BoundedLine(vg,{1000,y,208,56}' in source
 assert 976 + 24 == 1000 and 1000 + 208 == 1208
-assert 'name_line({text_x,y,832-text_x,56}' in source and 'BoundedLine(vg,{856,y,352,56}' in source
-assert 832 + 24 == 856 and 856 + 352 == 1208
+# Installed-game cards put storage below the title and reserve the right edge for selection.
+assert 'name_line({r.x+76,r.y+7,r.w-134,28}' in source
+assert 'BoundedLine(vg,{r.x+76,r.y+36,r.w-98,24}' in source
+assert 7 + 28 < 36 and 76 - 134 < -28
 assert 'row_text_scroll.Draw(vg,true' in source and 'path_text_scroll.Draw(vg,true' in source
 assert 'nvgIntersectScissor(vg,r.x,r.y,r.w,r.h)' in source
 for slot in range(7):

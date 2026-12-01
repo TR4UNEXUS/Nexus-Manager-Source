@@ -71,6 +71,7 @@ struct LibraryTicket { CleanupItem item; TicketUse use; };
 struct TicketLibrary { std::vector<LibraryTicket> tickets; std::string detail; };
 // Inventory and preview never change games. Only ApplyGameRemoval deletes the
 // exact reviewed physical files after a new inventory has matched the preview.
+Result ScanUnlinkedContent(ui::ProgressBox*,Target,CleanupScan&);
 Result ScanCleanup(ui::ProgressBox*,Target,CleanupScan&);
 Result ScanTicketLibrary(ui::ProgressBox*,TicketLibrary&);
 Result ScanUnusedTickets(ui::ProgressBox*,CleanupScan&);

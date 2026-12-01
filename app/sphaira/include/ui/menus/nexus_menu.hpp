@@ -3,8 +3,10 @@
 #include "ui/menus/menu_base.hpp"
 #include "ui/scrolling_text.hpp"
 #include "nexus/manager.hpp"
+#include "nexus/game_order.hpp"
 #include "nexus/game_cleanup.hpp"
 #include "nexus/mods.hpp"
+#include "nexus/mod_contents.hpp"
 #include "nexus/release.hpp"
 #include "nexus/saltynx.hpp"
 #include <map>
@@ -30,7 +32,12 @@ private:
     u64 generation{};
     std::string path="/";
     std::vector<nexusapp::Item> files;
-    std::vector<nexusapp::Game> games;
+    std::vector<nexusapp::Game> game_catalog;
+    std::span<nexusapp::Game> games;
+    nexus::game_order::Storage game_storage{nexus::game_order::Storage::All};
+    nexus::game_order::Sort game_sort{nexus::game_order::Sort::Name};
+    void GameViewOptions();
+    void ApplyGameView(const std::string& previous_key,size_t previous_index);
     nexus::saltynx::Library salty_library;
     bool HasSaltyDetails() const;
     const char* SaltyLabel(const nexusapp::Game&) const;
@@ -51,11 +58,11 @@ private:
     void ScanTickets();
     void DeleteAllCleanup();
     bool cleanup_tickets{};
-    std::vector<nexus::mods::Candidate> mods;
-    std::string mod_folder="/atmosphere";
+    modcontents::Listing mod_listing;
+    std::string mod_browse_root;
     void ModActions();
     void ReviewMod(const nexus::mods::Candidate&,bool);
-    void BrowseMods();
+    void DeleteListedMod(const modcontents::Row&);
     void RecoverMods();
     nexus::batch::Selection packages;
     std::shared_ptr<nexus::batch::Report> batch_result;

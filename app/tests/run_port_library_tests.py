@@ -47,5 +47,5 @@ int main(){
 with tempfile.TemporaryDirectory(prefix='nexus-port-grid-') as temp:
     unit=Path(temp)/'scan.cpp';exe=Path(temp)/'scan'
     unit.write_text(prefix+body+suffix)
-    subprocess.run(['g++','-std=c++20','-O1','-UNDEBUG',str(unit),'-o',str(exe)],check=True)
+    subprocess.run(['g++','-include',str(app/'sphaira/include/nexus/localize.hpp'),'-std=c++20','-O1','-UNDEBUG',str(unit),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)

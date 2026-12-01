@@ -34,7 +34,7 @@ inline bool GameFolder(std::string_view folder) {
 // both source paths so the linker can verify a pre-existing NSP before reuse.
 inline std::string LinkPath(std::string path) {
     const auto kind=package::Classify(path);
-    if(kind==package::Kind::Nsz || kind==package::Kind::Xcz)path.replace(path.size()-4,4,".nsp");
+    if(kind==package::Kind::Nsz || kind==package::Kind::Xcz)path.replace(path.size()-4,4,kind==package::Kind::Xcz?".xci":".nsp");
     return path;
 }
 inline constexpr size_t MaxSourcePaths=3*batch::MaxPackages;

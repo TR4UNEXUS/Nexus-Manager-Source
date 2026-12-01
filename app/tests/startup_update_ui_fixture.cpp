@@ -142,10 +142,21 @@ int nvgCreateImageRGBA(void*,int,int,int,const u8*){return 0;}
 void nvgDeleteImage(void*,int){}
 namespace nexusapp {
 void DisplayUsbImport(){} void DisplayPcUsbImport(){} void PollAutomaticRoutingBackup(){}
+namespace exchange { std::optional<int> TakeWifiReview(){return {};} }
+bool DispatchPcDirectPlay(){return false;}
 void StartPcInstallDetection(){} bool DispatchPcRemovals(){return false;}
 std::shared_ptr<int> TakeDetectedPcInstalls(){return {};}void AddPcGames(std::shared_ptr<int>){}
 }
+template<class... Args> void PushIdleNotice(Args&&... args){App::Push<OptionBox>(std::forward<Args>(args)...);}
+bool ShowManagerChanges(bool){return false;}
 struct Menu:MenuBase {
+    void ReviewPcRequest(int){}
+    bool direct_nsp{};bool CanLinkFolder()const{return false;}
+    const Rect LinkFolderButton{};void ConfirmPackageLinks(std::vector<std::string>,const std::string&){}
+    size_t game_storage{},game_sort{};void GameViewOptions(){}
+    static std::vector<std::string> GameStorageLabels(){return {"All storage"};}
+    static std::vector<std::string> GameSortLabels(){return {"A–Z"};}
+    void ApplyGameView(const std::string&,size_t){}
     bool ShouldPop(){return false;}bool HasSaltyDetails(){return false;}void ShowSaltyDetails(){}
     enum class Page{Home,More,Installed,Files,Homebrew,Cleanup,Queue,Results,Mods,ModFolders};
     Page page=Page::Home;bool cleanup_tickets{};nexus::Target cleanup_target{};size_t selected{};bool actions_dirty{true},refresh_pending{},usb_source{};

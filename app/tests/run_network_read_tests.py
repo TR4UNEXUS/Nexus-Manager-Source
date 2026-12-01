@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix='nexus-network-read-') as directory:
         for index, source in enumerate((extracted, root / 'tests/network_source_fault_tests.cpp',
                                         root / 'tests/network_source_tests.cpp', batches)):
             binary = work / (str(index) + optimization)
-            subprocess.run(['g++', '-std=c++20', optimization, '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
+            subprocess.run(['g++','-include',str(root/'sphaira/include/nexus/localize.hpp'), '-std=c++20', optimization, '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
                             '-Wno-misleading-indentation', '-Wno-sign-compare', '-I', str(root / 'sphaira/include'),
                             str(source), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)

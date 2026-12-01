@@ -23,7 +23,7 @@ using Result=unsigned;using u64=std::uint64_t;
 struct NcmContentId{unsigned value;};struct TikCollection{};
 namespace nca{enum{DistributionType_GameCard=1};struct Header{u64 size{4096};int distribution_type{};};Result DecryptHeader(Header*,int,Header&){return 0;}}
 constexpr Result Result_YatiNcaNotFound=789;
-struct NcaCollection{std::string name="game.nca";int usb_written{};NcmContentId content_id{123};nca::Header header;bool skipped{};};
+struct NcaCollection{std::string name="game.nca";int usb_written{};NcmContentId content_id{123};nca::Header header;bool skipped{},package_bytes{};};
 bool use_usb=true,stream=false;Result check_rc{},stat_rc=MAKERESULT(140,205),verify_rc{},ticket_rc{},read_rc{};
 int checks{},stats{},paths{},verifications{},tickets{},path_queries{};bool directory{};u64 file_size=4096;
 struct Destination{bool IsUsb(){return use_usb;}}dest;

@@ -48,7 +48,18 @@ Bytes B(const std::string& s){return Bytes(s.begin(),s.end());}
 Candidate Game(){return {Id,"/atmosphere/contents/"+Id,Id,true,false,false};}
 Fake Base(){Fake io;io.usb[Root+"/a.bin"]=B("first");io.usb[Root+"/dir/b.bin"]=B("second");io.usb[Root+"/.nexus-mod-id"]=Bytes(16,0x42);io.sd["atmosphere/package3"]=B("keep firmware");io.sd["switch/usbloader/USBLoader.nro"]=B("keep app");return io;}
 void LiveEqual(const Fake& a,const Fake& b){for(auto& [k,v]:a.sd)if(!k.starts_with("switch/usbloader/mod-backups/"))assert(b.sd.contains(k)&&b.sd.at(k)==v);for(auto& [k,v]:b.sd)if(!k.starts_with("switch/usbloader/mod-backups/"))assert(a.sd.contains(k)&&a.sd.at(k)==v);}
+static void ModuleNames(){
+    const std::string id="420000000007E51A";
+    auto resolve=[&](const std::string& json){return ToolboxName(Bytes(json.begin(),json.end()),id);};
+    assert(resolve(R"({"tid":"0x420000000007e51a","name":"nx-ovlloader"})")=="nx-ovlloader");
+    assert(resolve(R"({"tid":"420000000007E51B","name":"Wrong folder"})").empty());
+    assert(resolve(R"({"name":"Anonymous"})").empty());
+    assert(resolve(R"({"tid":"420000000007e51a","name":"two\trows"})").empty());
+    assert(resolve("bad JSON").empty());
+    assert(resolve(std::string(8193,' ')).empty());
+}
 int main(int argc,char** argv){
+    ModuleNames();
     if(argc==3){ // metadata-only fixture from real drive: no game payload is read
         std::ifstream f(argv[1],std::ios::binary);std::string raw((std::istreambuf_iterator<char>(f)),{});auto d=yyjson_read(raw.data(),raw.size(),0);assert(d);auto r=yyjson_doc_get_root(d);std::string root=yyjson_get_str(yyjson_obj_get(r,"root")),title=yyjson_get_str(yyjson_obj_get(r,"title"));auto a=yyjson_obj_get(r,"entries");size_t i,n;yyjson_val* v;Fake io;
         yyjson_arr_foreach(a,i,n,v){auto p=root+"/"+yyjson_get_str(yyjson_obj_get(v,"path"));if(yyjson_get_bool(yyjson_obj_get(v,"directory")))io.dirs.insert(p);else io.sizes[p]=yyjson_get_uint(yyjson_obj_get(v,"size"));}

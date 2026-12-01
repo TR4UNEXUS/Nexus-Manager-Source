@@ -33,7 +33,7 @@ assert 'StopUsbLibraryStartupCheck();' in function(production, 'void DisplayUsbI
 actions_start = menu.index('    if(page==Page::Installed){', menu.index('void Menu::SetupActions()'))
 actions = function(menu[actions_start:], '    if(page==Page::Installed){')
 cases = cases.replace('// LIBRARY_INSTALLED_ACTIONS', actions[actions.index('{')+1:-1])
-touch_start = menu.index('            if(touch->in_range({340,110,262,46}))')
+touch_start = menu.index('            if(touch->in_range({612,110,228,46}))')
 touch_end = menu.index('            const auto start=view::PageStart', touch_start)
 cases = cases.replace('// LIBRARY_IMPORT_TOUCH', menu[touch_start:touch_end])
 draw_start = menu.index('        Text(vg,54,116,28,', menu.index('void Menu::Draw('))

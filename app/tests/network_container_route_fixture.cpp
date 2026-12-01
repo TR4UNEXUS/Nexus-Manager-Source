@@ -6,6 +6,7 @@
 #include <cstring>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <strings.h>
 using Result=std::uint32_t;using s64=std::int64_t;using u64=std::uint64_t;
@@ -18,7 +19,7 @@ namespace fs{struct FsPath{const char* s;explicit FsPath(const char* path):s(pat
 namespace sphaira::ui{struct ProgressBox{bool cancel{};bool ShouldExit(){return cancel;}};}
 namespace sphaira::yati{
 namespace source{struct Base{bool HasJoinedParts(){return false;}};}
-struct Diagnostic{std::string text;void Clear(){text.clear();}};struct ConfigOverride{Diagnostic* diagnostic{};};
+struct Diagnostic{std::string text;void Clear(){text.clear();}};struct ConfigOverride{Diagnostic* diagnostic{};bool cartridge_members{},use_package_hashes{},reuse_existing_usb_only{};std::optional<int> nexus_target{};std::string linked_usb_package{};std::optional<bool> ticket_only{};};
 namespace container{
 struct Base{source::Base* source;char kind;s64 size;Base(source::Base* source,char kind,s64 size):source(source),kind(kind),size(size){}virtual ~Base()=default;};
 struct Nsp:Base{Nsp(source::Base* source,s64 size):Base(source,'P',size){}};

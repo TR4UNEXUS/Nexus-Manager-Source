@@ -47,6 +47,7 @@ struct Action{std::string label;std::function<void()> callback;Action()=default;
 static unsigned entries{},managed{},moved{},refreshed{},helped{},exited{};
 namespace nexusapp{unsigned pc_entries{};void DisplayPcUsbImport(){++pc_entries;}}
 struct App{static void Exit(){++exited;}};
+int sort_visits{};
 struct Menu{
     struct Game{int id;};size_t selected{};std::vector<Game> games;std::set<int> selected_games;bool actions_dirty{};std::map<Button,Action> actions;
     void ToggleGame(){if(selected<games.size())selected_games.insert(games[selected].id);}
@@ -55,6 +56,7 @@ struct Menu{
     void DeleteSelectedGames(){selected_games.clear();}
     void SetAction(Button b,Action a){actions[b]=std::move(a);}
     const char* PrimaryLabel(int){return "Move game";}
+    void GameViewOptions(){++sort_visits;}
     void GameActions(bool move=false){if(move)++moved;else ++managed;}
     void Refresh(){++refreshed;}void Updates(){++helped;}
     void OpenUsbRepair(){++entries;}
@@ -64,6 +66,7 @@ struct Menu{
 struct Rect{float x,y,w,h;};
 struct Touch{float x,y;bool in_range(Rect r)const{return x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h;}};
 void OpenUsbRepair(){++entries;}
+void GameViewOptions(){++sort_visits;}
 void TouchEntry(Touch* touch){// LIBRARY_IMPORT_TOUCH
 }
 struct DrawRecord{Rect rect;std::string text;};static std::vector<DrawRecord> draws;
@@ -75,13 +78,14 @@ void DrawHeader(){const int vg{},fg{};// LIBRARY_IMPORT_DRAW
 }
 void Verify(){
     for(bool empty:{false,true}){Menu menu;if(!empty)menu.games.push_back({1});menu.Setup();
-        assert(menu.actions.size()==7&&menu.actions.at(Button::X).label=="Select");
-        assert(!menu.actions.contains(Button::L2));menu.actions.at(Button::L).callback();menu.actions.at(Button::R).callback();
+        assert(menu.actions.size()==8&&menu.actions.at(Button::X).label=="Select");
+        menu.actions.at(Button::L2).callback();menu.actions.at(Button::L).callback();menu.actions.at(Button::R).callback();
         menu.actions.at(Button::A).callback();menu.actions.at(Button::Y).callback();menu.actions.at(Button::SELECT).callback();menu.actions.at(Button::START).callback();}
     assert(entries==2&&managed==2&&!moved&&refreshed==2&&helped==2&&exited==2);
-    draws.clear();DrawHeader();assert(draws.size()==2&&nexusapp::pc_entries==2);
+    draws.clear();DrawHeader();assert(draws.size()==3&&nexusapp::pc_entries==2);
     assert(draws[0].text=="[Switch L]  Import from PC");
-    assert(draws[1].text=="[Switch R]  Repair USB games");
+    assert(draws[1].text=="[Switch ZL]  Sort / filter");
+    assert(draws[2].text=="[Switch R]  Repair USB games");
     for(size_t i=0;i<draws.size();++i){
         const auto r=draws[i].rect;
         assert(r.y>=106&&r.h>=44&&r.x+r.w<=1226&&r.y+r.h<174);
@@ -89,7 +93,7 @@ void Verify(){
         Touch inside{r.x+r.w/2,r.y+r.h/2};TouchEntry(&inside);
         for(const Touch outside:std::vector<Touch>{{r.x-1,r.y},{r.x,r.y-1},{r.x+r.w,r.y},{r.x,r.y+r.h}}){auto touch=outside;TouchEntry(&touch);}
     }
-    assert(nexusapp::pc_entries==3&&entries==3);
+    assert(nexusapp::pc_entries==3&&entries==3&&sort_visits==3);
 }
 }
 namespace startupcheck {

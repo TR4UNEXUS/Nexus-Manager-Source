@@ -1,3 +1,4 @@
+namespace sphaira::nexusapp { inline void DisplaySharedUsbLibrary(){} }
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/task_progress.hpp"
 #include <algorithm>
@@ -213,7 +214,7 @@ void Reset(){
     state::files={{"/game.nsp",{"/game.nsp",1024,false,{}}},{"/notes.txt",{"/notes.txt",1024,false,{}}},{"/compressed.nsz",{"/compressed.nsz",1024,false,{}}},{"/folder",{"/folder",0,true,{}}}};
 }
 void OpenBrowse(const std::string& protocol="SMB"){
-    sphaira::ui::menu::nexusmenu::Menu menu;menu.OpenSources();assert(App::sidebar->title=="Install games");assert(!App::Has("SMB")&&!App::Has("NFS")&&App::sidebar->entries.size()==4);DisplayNetworkLocations();
+    sphaira::ui::menu::nexusmenu::Menu menu;menu.OpenSources();assert(App::sidebar->title=="Install games");assert(!App::Has("SMB")&&!App::Has("NFS")&&App::sidebar->entries.size()==5);DisplayNetworkLocations();
     assert(App::sidebar->title=="SMB / NFS");assert(App::Has("Add "+protocol+" location"));
     assert(App::Has("["+protocol+"] "+(protocol=="SMB"?"Office NAS":"Linux NAS")));assert(App::Has(protocol=="SMB"?"[NFS] Linux NAS":"[SMB] Office NAS"));
     App::Select("["+protocol+"] "+(protocol=="SMB"?"Office NAS":"Linux NAS")); // saved location connects immediately
@@ -232,15 +233,15 @@ int main(){
     App::Select("game.nsp");assert(App::Has("Install picked file"));
     // Install Games stays local-only, including after saving another NAS.
     Reset();sphaira::ui::menu::nexusmenu::Menu owner;owner.OpenSources();
-    assert(App::sidebar->entries.size()==4);
-    const std::vector<std::string> expected{"SD card","USB drive","Import from PC","Direct NSP Link"};
+    assert(App::sidebar->entries.size()==5);
+    const std::vector<std::string> expected{"SD card","USB drive","Import from PC","Direct NSP Link","Import shared USB library"};
     for(size_t i=0;i<expected.size();++i)assert(App::sidebar->entries[i]->label==expected[i]);
-    assert(App::sidebar->entries[2]->info=="Add games you installed on USB with Nexus Manager for PC to your HOME Menu. The game files stay on the drive.");
+    assert(App::sidebar->entries[2]->info=="Add games you copied with Direct Play USB or installed with Nexus Manager for PC to your HOME Menu. Keep the USB files in place.");
     assert(App::sidebar->entries[3]->info=="Link NSPs or game folders on USB, including updates and DLC. Each game gets its own HOME icon and plays from USB.");
     App::Select("Direct NSP Link");assert(owner.direct_opens==1&&!owner.source_choices);
     App::Select("Import from PC");assert(sphaira::nexusapp::pc_import_opens==1);
     Connection shortcut{"Quick NAS","SMB","192.168.1.50","Games","",""};Save(shortcut);
-    App::sidebar->OnFocusGained();assert(App::sidebar->entries.size()==4&&!App::Has("[SMB] Quick NAS"));
+    App::sidebar->OnFocusGained();assert(App::sidebar->entries.size()==5&&!App::Has("[SMB] Quick NAS"));
     App::Select("SD card");assert(owner.source_choices==1&&!owner.usb);App::sidebar->OnFocusGained();App::Select("USB drive");assert(owner.source_choices==2&&owner.usb);
     // The dedicated network manager owns saved servers and refreshes on return.
     DisplayNetworkLocations();assert(App::Has("[SMB] Quick NAS")&&App::Has("[NFS] Linux NAS"));

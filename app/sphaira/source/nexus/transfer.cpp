@@ -7,6 +7,10 @@
 #include "nexus/transfer_activity.hpp"
 #include "nexus/library_exchange.hpp"
 #include "nexus/direct_upload.hpp"
+#include "nexus/mods.hpp"
+#include "nexus/mod_contents.hpp"
+#include "nexus/paired_files.hpp"
+#include "nexus/paired_cleanup.hpp"
 #include "nexus/lifecycle.hpp"
 #include "nexus/nx_Client.hpp"
 #include "ui/progress_box.hpp"
@@ -47,6 +51,8 @@ u64 nextUploadId{};InstallJob activeUpload;
 std::deque<InstallJob> jobs;bool prepared{},usbAvailable{};unsigned omitted{};
 std::atomic_bool installBusy{},installFailed{};std::atomic<u64> installed{};
 std::string startupMessage,usbProblem;
+std::mutex modMutex;
+std::map<std::string,sphaira::modcontents::Row> modReviews;
 const char* pairedUsbProblem="USB-OFFLINE\n";
 // libnx sends FS_MAX_PATH bytes, not strlen(path)+1. Never hand it a short
 // string's c_str(), a string literal, or truncated/uninitialized storage.
@@ -127,11 +133,18 @@ void ReceiveError(const std::string& path,Result rc){
     activity::Get().Failure(std::string(message)+activity::Name(path),rc);
     nexus::Log("pc-upload-create",rc,static_cast<u64>(use));
 }
-Result ReceiveStream(const std::string& path,File** output,s64 expected=-1,std::string title={},std::vector<u8> icon={}){
+Result StreamFree(Target target,s64* free){
+    if(target!=Target::Internal)return Capacity(false,free);
+    R_TRY(ncmInitialize());
+    ON_SCOPE_EXIT(ncmExit());
+    Space space{};R_TRY(QueryDestination(target,space));
+    R_UNLESS(space.free<=INT64_MAX,Bad);*free=s64(space.free);return 0;
+}
+Result ReceiveStream(const std::string& path,File** output,Target target,s64 expected=-1,std::string title={},std::vector<u8> icon={}){
     *output=nullptr;
-    R_UNLESS(Installing(use)&&!IsInstallGuide(use,path),Bad);
+    R_UNLESS(Installing(use)&&ValidTarget(target)&&((target==Target::Usb)==Usb(use))&&!IsInstallGuide(use,path),Bad);
     if(Usb(use)){nexus::Client c;R_TRY(c.Check(generation));}
-    s64 space{};R_TRY(Capacity(false,&space));R_UNLESS(space>=16*1024*1024,Bad);
+    s64 space{};R_TRY(StreamFree(target,&space));R_UNLESS(space>=16*1024*1024,Bad);
     std::scoped_lock lock(queueMutex);
     // The FTP event loop is shared by clients. A second producer must not
     // block that loop while the first installer is waiting for its next bytes.
@@ -141,10 +154,10 @@ Result ReceiveStream(const std::string& path,File** output,s64 expected=-1,std::
     auto f=std::make_unique<File>();f->owner=this;f->path=path;f->write=true;
     f->usb=Usb(use);f->generation=generation;f->stream=std::make_shared<FtpStream>();
     f->expected=expected;
-    f->activity_id=activity::Get().Open(title.empty()?path:title,f->usb?"USB":"SD",expected);
-    activity::Get().Event("Streaming directly to "_nx+std::string(f->usb?"USB":"SD")+"; no package copy is saved."_nx);
+    f->activity_id=activity::Get().Open(title.empty()?path:title,TargetName(target),expected);
+    activity::Get().Event("Streaming directly to "_nx+std::string(TargetName(target))+"; no package copy is saved."_nx);
     ftpStream=f->stream;
-    jobs.push_back({f->usb,f->generation,expected>0?u64(expected):0,path,f->stream,0,std::move(title),std::move(icon)});
+    jobs.push_back({f->usb,f->generation,expected>0?u64(expected):0,path,f->stream,0,std::move(title),std::move(icon),target});
     *output=f.release();return 0;
 }
 Result ReceiveFtp(const std::string& requested,File** output){
@@ -240,7 +253,7 @@ Result Close(File* f,bool complete){
             if(Installing(use)){
                 std::scoped_lock lock(queueMutex);
                 if(jobs.size()>=32 || !f->offset)rc=Bad;
-                else {jobs.push_back({f->usb,f->generation,u64(f->offset),f->path,{},++nextUploadId});queued=true;}
+                else {jobs.push_back({f->usb,f->generation,u64(f->offset),f->path,{},++nextUploadId,{},{},f->usb?Target::Usb:Target::Sd});queued=true;}
                 // Publish the upload event before the UI can take this job.
                 activity::Get().Close(f->activity_id,R_SUCCEEDED(rc),queued,rc);activity_closed=true;
             }
@@ -353,7 +366,7 @@ bool LibraryStorageAvailable(){
 }
 std::string StartupMessage(){return (startupMessage.empty()?"PC transfer could not start. Reopen the app and try again."_nx:startupMessage)+std::string("\n\nNo installation was started. Details: switch/nexusmanager/nexus.log"_nx);}
 std::string SharedFolder(){return usbAvailable?"PC: 1 - Install to SD / 2 - Install to USB. Read START HERE inside each folder."_nx:"USB install is unavailable. Open START HERE in 2 - Install to USB for help."_nx;}
-bool TakeInstall(InstallJob& job){std::scoped_lock lock(queueMutex);if(mode==Mode::Off || installBusy || installFailed || jobs.empty() || !lifecycle::CanPoll())return false;job=jobs.front();jobs.pop_front();activeUpload=job;installBusy=true;activity::Get().BeginInstall(job.display_name.empty()?job.path:job.display_name,job.usb?"USB":"SD");if(job.stream)activity::Get().Streaming();return true;}
+bool TakeInstall(InstallJob& job){std::scoped_lock lock(queueMutex);if(mode==Mode::Off || installBusy || installFailed || jobs.empty() || !lifecycle::CanPoll())return false;job=jobs.front();jobs.pop_front();activeUpload=job;installBusy=true;activity::Get().BeginInstall(job.display_name.empty()?job.path:job.display_name,TargetName(job.destination));if(job.stream)activity::Get().Streaming();return true;}
 // Called only after the installer has closed its source and confirmed every
 // content-meta entry succeeded. No directory sweep or retained-job recovery.
 Result RemoveInstalledUpload(const InstallJob& job){
@@ -384,6 +397,7 @@ void Stop(){
     nexus::wifi::CloseLibrary();
     sphaira::nexusapp::exchange::CancelPendingRemoval();
     directupload::links.CancelPending();
+    pairedcleanup::Reset();
     if(ftpOpen)sphaira::ftpsrv::Exit();
     if(mtpOpen)sphaira::libhaze::Exit();
     ftpOpen=mtpOpen=false;
@@ -429,6 +443,50 @@ Result RunPairedGameRemoval(sphaira::ui::ProgressBox* p, const sphaira::nexusapp
     nexus::Log("pc-paired-game-delete",rc,item.application);
     return rc;
 }
+Result PairedCleanup(sphaira::ui::ProgressBox* p,const std::string& nonce,bool scan,std::string& detail){
+    R_UNLESS(mode==Mode::PairedWifi&&directupload::links.Busy()&&lifecycle::CanPoll(),Bad);
+    pairedRemovalWorker=true;ON_SCOPE_EXIT(pairedRemovalWorker=false);
+    return pairedcleanup::Run(p,nonce,scan,detail);
+}
+Result PasteFiles(sphaira::ui::ProgressBox* p,const std::string& spec,std::string& detail){
+    R_UNLESS(mode==Mode::PairedWifi && directupload::links.Busy() && lifecycle::CanPoll(),Bad);
+    pairedRemovalWorker=true;ON_SCOPE_EXIT(pairedRemovalWorker=false);
+    return sphaira::nexusfiles::PasteFromPc(p,spec,detail);
+}
+Result RemoveBrowserItem(sphaira::ui::ProgressBox* p,const std::string& spec,std::string& detail){
+    R_UNLESS(mode==Mode::PairedWifi && directupload::links.Busy() && lifecycle::CanPoll(),Bad);
+    pairedRemovalWorker=true;ON_SCOPE_EXIT(pairedRemovalWorker=false);
+    return sphaira::nexusfiles::RemoveFromPc(p,spec,detail);
+}
+Result RemoveListedMod(sphaira::ui::ProgressBox* p,const std::string& review,std::string& detail){
+    R_UNLESS(mode==Mode::PairedWifi && directupload::links.Busy() && lifecycle::CanPoll(),Bad);
+    sphaira::modcontents::Row row;
+    {
+        std::scoped_lock lock(modMutex);
+        auto it=modReviews.find(review);
+        R_UNLESS(it!=modReviews.end(),Bad);
+        row=it->second;
+        modReviews.erase(it);
+    }
+    pairedRemovalWorker=true;ON_SCOPE_EXIT(pairedRemovalWorker=false);
+    return sphaira::modcontents::Remove(p,row,detail);
+}
+Result RegisterUploadedMod(sphaira::ui::ProgressBox* p,const std::string& folder,u64 family,u64 gen,std::string& detail){
+    R_UNLESS(mode==Mode::PairedWifi && directupload::links.Busy() && gen && gen==pairedUsbGeneration.load() && lifecycle::CanPoll(),Bad);
+    pairedRemovalWorker=true;ON_SCOPE_EXIT(pairedRemovalWorker=false);
+    std::vector<mods::Candidate> found;u64 drive{};
+    R_TRY(mods::Find(p,folder,found,drive,detail));
+    R_UNLESS(drive==gen,nexus::Unavailable);
+    for(const auto& mod:found){
+        u64 id{};if(!mods::Title(mod.id,&id)||id!=family)continue;
+        mods::Plan plan;R_TRY(mods::Review(p,mod,mod.exefs,gen,plan,detail));
+        R_TRY(mods::Install(p,plan,gen,detail));
+        const auto refresh=sphaira::nexusapp::exchange::PrepareConnection(p,gen);
+        if(R_FAILED(refresh))nexus::Log("pc-mod-library-refresh",refresh,family);
+        return 0;
+    }
+    detail="No game mod was found in the uploaded folder."_nx;return nexus::Invalid;
+}
 Result LinkUploadedFolder(sphaira::ui::ProgressBox* p,const std::string& folder,u64 family,u64 gen,std::string& detail){
     R_UNLESS(mode==Mode::PairedWifi&&directupload::links.Busy()&&gen&&gen==pairedUsbGeneration.load()&&lifecycle::CanPoll(),Bad);
     pairedRemovalWorker=true;ON_SCOPE_EXIT(pairedRemovalWorker=false);
@@ -444,7 +502,8 @@ Result PrepareSession(sphaira::ui::ProgressBox* p,SessionView view){
     pairedUsbProblem="USB-OFFLINE\n";
     startupMessage.clear();nexus::Log("pc-D10-sphaira-prepare-begin",0);
     R_TRY(StartupStep("pc-prepare-state","Close the current transfer or installation first. Use full-memory mode, not Album."_nx,p && mode==Mode::Off && !installBusy && !sphaira::App::IsApplet()?0:Bad));
-    Stop();activity::Get().Start("Preparing PC transfer"_nx);omitted=0;failed=false;lastError=0;usbProblem.clear();
+    Stop();{std::scoped_lock lock(modMutex);modReviews.clear();}
+    activity::Get().Start("Preparing PC transfer"_nx);omitted=0;failed=false;lastError=0;usbProblem.clear();
     auto run=[&]()->Result{
         R_TRY(p->ShouldExitResult());R_UNLESS(lifecycle::CanPoll(),Bad);
         nexus::Space sd{};R_TRY(StartupStep("pc-sd-capacity","The physical SD card could not be checked. Reopen the app in full-memory mode and check that the SD is available."_nx,nexus::QueryPhysicalSd(sd)));
@@ -476,17 +535,18 @@ Result PrepareSession(sphaira::ui::ProgressBox* p,SessionView view){
             }
             closedir(games);nexus::Log("pc-sphaira-games-listed",0,count);
         }
+        if(view==SessionView::Library)R_TRY(sphaira::nexusapp::exchange::SaveModContents(p,usbPin));
         const auto inventory=share_library?sphaira::nexusapp::exchange::PrepareConnection(p,usbPin):nexus::Unavailable;
         if(share_library)R_TRY(StartupStep("pc-library-publish","The Switch library could not be read. Check the storage connection and try again."_nx,inventory));
         for(auto purpose:{Use::FilesUsb,Use::InstallSd,Use::InstallUsb,Use::SaveDownloads,Use::SaveUploads,Use::BrowseUsb,Use::PortsSd,Use::PortsUsb,Use::Library,Use::Requests}){
             R_TRY(p->ShouldExitResult());R_UNLESS(lifecycle::CanPoll(),Bad);p->SetTitle(VolumeName(purpose));
-            if(view==SessionView::Paired&&(purpose==Use::FilesUsb||purpose==Use::InstallSd||purpose==Use::SaveDownloads||purpose==Use::SaveUploads))continue;
+            if(view==SessionView::Paired&&(purpose==Use::FilesUsb||purpose==Use::SaveDownloads||purpose==Use::SaveUploads))continue;
             if(!share_library&&(purpose==Use::BrowseUsb||purpose==Use::PortsSd||purpose==Use::PortsUsb||purpose==Use::Library||purpose==Use::Requests))continue;
             if(R_FAILED(inventory)&&(purpose==Use::Library||purpose==Use::Requests))continue;
             const bool usb=Usb(purpose);if(usb && !usbPin && purpose!=Use::InstallUsb)continue;
             auto area=std::make_shared<Proxy>(purpose,usb?usbPin:0);
             // A paired install consumes a stream. It does not need a writable package cache directory.
-            Result rc=view==SessionView::Paired&&purpose==Use::InstallUsb?0:area->Prepare();
+            Result rc=view==SessionView::Paired&&Installing(purpose)?0:area->Prepare();
             nexus::Log("pc-volume-ready",rc,static_cast<u64>(purpose));
             if(R_FAILED(rc)){
                 nexus::Log("pc-volume-unavailable",rc,static_cast<u64>(purpose));++omitted;
@@ -577,7 +637,7 @@ int bridge_open(void* user,const char* p,FtpVfsOpenMode m){
     auto& f=*static_cast<File**>(user);f=nullptr;std::string name;auto* a=Route(p,name,m!=FtpVfsOpenMode_READ);if(!a || m==FtpVfsOpenMode_APPEND){errno=EACCES;return -1;}
     if(m==FtpVfsOpenMode_WRITE){
         if(!Installing(a->use))return ftp_result(a->ReceiveFtp(name,&f));
-        const auto rc=a->ReceiveStream(name,&f);
+        const auto rc=a->ReceiveStream(name,&f,Usb(a->use)?Target::Usb:Target::Sd);
         if(R_FAILED(rc))activity::Get().Failure("Cannot start stream install. Check destination and use one upload at a time."_nx,rc);
         return ftp_result(rc);
     }
@@ -624,11 +684,50 @@ bool PairedTransfer(std::string_view op,std::string_view relative,uint64_t size,
         return send(status.data(),status.size());
     }
     if(op=="DIRECTSTATUS")return directupload::Transfer(op,relative,size,0,read,send);
+    const bool usb_game=op=="GAME" || op=="GAMECARD";
+    const bool sd_game=op=="GAMESDCARD";
+    const bool internal_game=op=="GAMEUSERCARD";
+    const bool game=usb_game || sd_game || internal_game;
+    const auto target=internal_game?Target::Internal:sd_game?Target::Sd:Target::Usb;
     if(exchange::PairedRemovalBusy()||exchange::WifiReviewPending()||directupload::links.Busy()){
-        if(op=="GAME"||op=="GAMECARD")return send("BUSY\n",5);
+        if(game||op=="CLEANSCAN"||op=="CLEANAPPLY")return send("BUSY\n",5);
         return false;
     }
-    if(op=="DIRECTFILE"||op=="DIRECTLINK"){
+    if(op=="CLEANSCAN"||op=="CLEANLIST"||op=="CLEANAPPLY"||op=="CLEANRESULT"){
+        if(mode!=Mode::PairedWifi||!lifecycle::CanPoll())return false;
+        {std::scoped_lock lock(queueMutex);if(installBusy||ftpStream||!jobs.empty())return send("BUSY\n",5);}
+        return pairedcleanup::Request(op,relative,size,read,send);
+    }
+    if(op=="BROWSESD"||op=="BROWSEUSB"||op=="FILEPUT"||op=="FILEDIR"||op=="FILEPASTE"||op=="FILEREVIEW"||op=="FILEREMOVE"){
+        if(mode!=Mode::PairedWifi||!lifecycle::CanPoll())return false;
+        {std::scoped_lock lock(queueMutex);if(installBusy||ftpStream||!jobs.empty())return send("BUSY\n",5);}
+        if(op=="FILEPASTE"||op=="FILEREMOVE"){
+            if(size||relative.size()<34||relative[32]!='|')return false;
+            return directupload::links.Start(relative.substr(0,32),{std::string(relative.substr(33)),0,0,false,false,op=="FILEPASTE",op=="FILEREMOVE"}) && send("ACCEPTED\n",9);
+        }
+        pairedRemovalWorker=true;ON_SCOPE_EXIT(pairedRemovalWorker=false);
+        return sphaira::nexusfiles::BrowserRequest(op,relative,size,read,send);
+    }
+    if(op=="MODLIST" || op=="MODREMOVE"){
+        if(mode!=Mode::PairedWifi || size || !lifecycle::CanPoll())return false;
+        {std::scoped_lock lock(queueMutex);if(installBusy||!jobs.empty()||ftpStream)return send("BUSY\n",5);}
+        if(op=="MODREMOVE"){
+            if(relative.size()!=97||relative[64]!='/')return false;
+            const auto review=std::string(relative.substr(0,64));
+            std::scoped_lock lock(modMutex);
+            return modReviews.contains(review)&&directupload::links.Start(relative.substr(65),{review,0,0,false,true})&&send("ACCEPTED\n",9);
+        }
+        if(!relative.empty())return false;
+        pairedRemovalWorker=true;ON_SCOPE_EXIT(pairedRemovalWorker=false);
+        sphaira::modcontents::Listing list;
+        if(R_FAILED(sphaira::modcontents::Scan(nullptr,pairedUsbGeneration.load(),list)))return false;
+        auto body=sphaira::modcontents::Encode(list);
+        if(body.size()>8*1024*1024)return false;
+        {std::scoped_lock lock(modMutex);modReviews.clear();for(const auto& row:list.rows)if(!row.review.empty())modReviews.emplace(row.review,row);}
+        auto header="DATA "+std::to_string(body.size())+"\n";
+        return send(header.data(),header.size())&&send(body.data(),body.size());
+    }
+    if(op=="DIRECTFILE"||op=="DIRECTLINK"||op=="MODFILE"||op=="MODAPPLY"||op=="INDEXFILE"){
         if(mode!=Mode::PairedWifi)return false;
         {std::scoped_lock lock(queueMutex);if(installBusy||!jobs.empty()||ftpStream)return send("BUSY\n",5);}
         return directupload::Transfer(op,relative,size,pairedUsbGeneration.load(),read,send);
@@ -646,7 +745,7 @@ bool PairedTransfer(std::string_view op,std::string_view relative,uint64_t size,
     const bool listing=op=="LIST",library=op=="LIB",directory=op=="MKSD"||op=="MKUSB";
     Use use{};
     if(library)use=Use::Library;else if(listing)use=Use::BrowseUsb;
-    else if(op=="GAME"||op=="GAMECARD")use=Use::InstallUsb;else if(op=="PORTSD"||op=="MKSD")use=Use::PortsSd;
+    else if(game)use=usb_game?Use::InstallUsb:Use::InstallSd;else if(op=="PORTSD"||op=="MKSD")use=Use::PortsSd;
     else if(op=="PORTUSB"||op=="MKUSB")use=Use::PortsUsb;else if(op=="REQUEST"||op=="REQUESTREVIEW")use=Use::Requests;else return false;
     if(relative.size()>740||relative.starts_with('/')||relative.find('\\')!=relative.npos)return false;
     if(library&&relative!="library.tsv"){
@@ -668,15 +767,18 @@ bool PairedTransfer(std::string_view op,std::string_view relative,uint64_t size,
     if(directory)return !bridge_mkdir(path.c_str())&&reply("OK\n");
     if(use==Use::Requests&&size>256)return false;
     File* file{};
-    if(use==Use::InstallUsb){
+    if(game){
+        if(mode!=Mode::PairedWifi)return false;
         std::string dest,title;std::vector<u8> icon;
         auto* area=Route(path.c_str(),dest,true);
         if(!area)return reply("PACKAGE-PATH\n");
         if(!size || size>FtpStream::Limit)return reply("PACKAGE-SIZE\n");
-        if(!area->generation)return reply(pairedUsbProblem);
-        {nexus::Client usb;if(R_FAILED(usb.Check(area->generation)))return reply("USB-CHANGED\n");}
-        s64 free{};const auto capacity=area->Capacity(false,&free);
-        if(R_FAILED(capacity))return reply("USB-CAPACITY\n");
+        if(usb_game){
+            if(!area->generation)return reply(pairedUsbProblem);
+            nexus::Client usb;if(R_FAILED(usb.Check(area->generation)))return reply("USB-CHANGED\n");
+        }
+        s64 free{};const auto capacity=area->StreamFree(target,&free);
+        if(R_FAILED(capacity))return reply(usb_game?"USB-CAPACITY\n":"STORAGE-CAPACITY\n");
         if(free<16*1024*1024)return reply("SPACE\n");
         {
             std::scoped_lock lock(queueMutex);
@@ -684,7 +786,7 @@ bool PairedTransfer(std::string_view op,std::string_view relative,uint64_t size,
             // This explicit new paired upload starts a fresh stream after a completed failure.
             installFailed=false;
         }
-        if(op=="GAMECARD"){
+        if(op!="GAME"){
             auto exact=[&](void* buf,size_t n){
                 auto* dst=static_cast<u8*>(buf);
                 while(n){int got=read(dst,n);if(got<=0||size_t(got)>n)return false;dst+=got;n-=got;}
@@ -701,20 +803,41 @@ bool PairedTransfer(std::string_view op,std::string_view relative,uint64_t size,
             title=activity::Clean(title,240);
             if(!icon.empty()&&!nexus_badge::Jpeg(icon.data(),icon.size(),256))icon.clear();
         }
-        const auto opened=area->ReceiveStream(dest,&file,s64(size),std::move(title),std::move(icon));
+        const auto opened=area->ReceiveStream(dest,&file,target,s64(size),std::move(title),std::move(icon));
         if(R_FAILED(opened)){
             nexus::Log("pc-wifi-stream-start",opened,area->generation);
             char reason[32];std::snprintf(reason,sizeof(reason),"START %08X\n",unsigned(opened));return reply(reason);
         }
     }else if(bridge_open(&file,path.c_str(),library?FtpVfsOpenMode_READ:FtpVfsOpenMode_WRITE))return false;
     ON_SCOPE_EXIT(if(file)bridge_close(&file));
-    auto buf=std::make_unique<unsigned char[]>(65536);
+    constexpr size_t install_block=128*1024;
+    auto buf=std::make_unique<unsigned char[]>(game?install_block:65536);
     if(library){
         s64 n{};if(R_FAILED(file->owner->Size(file,&n))||n<0||n>8*1024*1024||!reply("DATA "+std::to_string(n)+"\n"))return false;
         while(n){int got=bridge_read(&file,buf.get(),std::min<s64>(n,65536));if(got<=0||!send(buf.get(),got))return false;n-=got;}return true;
     }
     if(!reply("READY\n"))return false;
-    while(size){int got=read(buf.get(),std::min<uint64_t>(size,65536));if(got<=0||bridge_write(&file,buf.get(),got)!=got)return false;size-=got;}
+    if(game){
+        // Publish the first TLS record immediately so the installer can start.
+        // Later records share one ring-buffer write and progress notification.
+        bool first=true;
+        while(size){
+            const auto wanted=static_cast<size_t>(std::min<uint64_t>(size,install_block));
+            size_t filled=0;
+            do{
+                int got=read(buf.get()+filled,wanted-filled);
+                if(got<=0||size_t(got)>wanted-filled)return false;
+                filled+=static_cast<size_t>(got);
+            }while(!first&&filled<wanted);
+            if(bridge_write(&file,buf.get(),filled)!=int(filled))return false;
+            first=false;size-=filled;
+        }
+    }else while(size){
+        const auto wanted=std::min<uint64_t>(size,65536);
+        int got=read(buf.get(),wanted);
+        if(got<=0||uint64_t(got)>wanted||bridge_write(&file,buf.get(),got)!=got)return false;
+        size-=got;
+    }
     if(bridge_finish(&file))return false;
     if(use!=Use::Requests)return reply("OK\n");
     // Finish the reply before the UI shuts down the transfer worker.

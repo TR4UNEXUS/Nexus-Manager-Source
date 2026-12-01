@@ -3,6 +3,7 @@
 // Fixtures contain no actual game content, keys or tickets.
 #include "yati/container/nsp.hpp"
 #include "yati/container/xci.hpp"
+#include "yati/container/direct_xci.hpp"
 #include "nexus/package.hpp"
 #include "defines.hpp"
 #include <algorithm>
@@ -17,18 +18,21 @@ using Bytes=std::vector<u8>;
 struct Memory final : source::Base {
     Bytes bytes;
     s64 short_at{-1},zero_at{-1},error_at{-1};
-    bool shorted{},failed{},outside{};
+    bool shorted{},failed{},outside{},forward_only{};
+    s64 cursor{};
+    bool IsStream() const override {return forward_only;}
     std::vector<std::pair<s64,s64>> reads;
     explicit Memory(Bytes b):bytes(std::move(b)){}
     Result Read(void* dst,s64 off,s64 size,u64* got) override {
         *got=0;
         reads.emplace_back(off,size);
-        if(failed||off==error_at)return 99;
+        if(failed||off==error_at || (forward_only && off<cursor))return 99;
         if(off<0 || size<0 || static_cast<u64>(off)>bytes.size()) {outside=true;return 98;}
         u64 count=std::min<u64>(size,bytes.size()-off);
         if(off==zero_at)count=0;
         if(off==short_at && count) {--count;shorted=true;}
         if(count)std::memcpy(dst,bytes.data()+off,count);
+        cursor=off+count;
         *got=count;
         return 0;
     }
@@ -110,6 +114,55 @@ int main() {
         assert(out[1].offset+out[1].size==static_cast<s64>(m.bytes.size()));
         assert(!p.GetCollections(out) && out.size()==2);
         assert(ParseNsp(m.bytes,-1)==0 && ParseXci(XciFixture(compressed),-1)==0);
+    }
+    for(const size_t root:{0xf000,0x10000})for(bool stream:{false,true}){
+        auto b=Cartridge(Hfs({{"secure",Secure(true)}}),root);
+        Put(b,0x100,u32(0x44414548));
+        Put(b,0x130,u64(0x20000)); // stale HEAD copied from the original XCI
+        Put(b,root+24,(Get<u64>(b,root+24)+511)&~u64(511));
+        Memory m(b);m.forward_only=stream;
+        Xci p(&m,m.bytes.size(),true);Collections entries;
+        assert(!p.GetCollections(entries) && entries.size()==3);
+        b.pop_back();
+        Memory short_file(b);short_file.forward_only=stream;
+        assert(Xci(&short_file,b.size(),true).GetCollections(entries)==Result_XciInvalidHeader);
+    }
+    {
+        Memory m(XciFixture(true));Collections original;
+        assert(!Xci(&m,m.bytes.size(),true).GetCollections(original));
+        auto expanded=original;expanded[1].name="program.nca";
+        Bytes output;s64 length{};
+        auto hash=[](u8* out,const void* src,size_t n){std::memset(out,n?*static_cast<const u8*>(src):0,32);};
+        assert(!BuildDirectXci(m,original,expanded,output,length,hash));
+        assert(std::memcmp(output.data()+0x100,"HEAD",4)==0);
+        assert(Get<u64>(output,0x118)==u64(length/512-1));
+        for(auto& part:original){
+            output.insert(output.end(),m.bytes.begin()+part.offset,m.bytes.begin()+part.offset+part.size);
+            output.resize(output.size()+XciPadding(part.size),0);
+        }
+        assert(s64(output.size())==length);
+        Memory converted(std::move(output));Collections found;
+        assert(!Xci(&converted,length).GetCollections(found) && found.size()==expanded.size());
+        for(size_t i=0;i<found.size();++i){
+            assert(found[i].name==expanded[i].name && found[i].size==expanded[i].size && found[i].offset%512==0);
+            assert(!std::memcmp(converted.bytes.data()+found[i].offset,m.bytes.data()+original[i].offset,found[i].size));
+        }
+    }
+    for (bool stream : {false, true}) {
+        auto table = Hfs({{"program.ncz", {}}});
+        auto partition = Hfs({{"program.ncz", Bytes(512 - table.size(), 0x42)}});
+        assert(partition.size() == 512);
+        auto full_sector = Cartridge(Hfs({{"secure", partition}}));
+        Put(full_sector, 0xf000 + 24, u64(1024));
+        Collections entries;
+        Memory valid(full_sector); valid.forward_only = stream;
+        assert(!Xci(&valid, full_sector.size(), true).GetCollections(entries));
+        assert(entries.size() == 1 && entries[0].offset + entries[0].size == s64(full_sector.size()));
+        Memory plain(full_sector); plain.forward_only = stream;
+        assert(Xci(&plain, full_sector.size()).GetCollections(entries) == Result_XciInvalidHeader);
+        full_sector.pop_back();
+        Memory short_file(full_sector); short_file.forward_only = stream;
+        assert(Xci(&short_file, full_sector.size(), true).GetCollections(entries) == Result_XciInvalidHeader);
     }
     { // GetRoot still supports callers needing all partitions.
         Memory m(Cartridge(Hfs({{"secure",Secure()},{"update",Hfs({})}})));

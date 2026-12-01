@@ -8,6 +8,8 @@ namespace sphaira::nexusapp::exchange {
 Result SaveBootMap(const UsbImportScan&,const std::atomic_bool&);
 void ResolveNames(std::vector<Game>&);
 Result PrepareConnection(ui::ProgressBox*,u64 generation,const std::string& ticket_result={});
+Result SaveModContents(ui::ProgressBox*,u64 generation);
+bool IsModGame(u64 id);
 bool StartPairedRemoval(std::string_view selector);
 bool PairedRemovalBusy();
 std::string PairedRemovalStatus(std::string_view id);

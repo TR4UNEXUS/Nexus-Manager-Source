@@ -12,5 +12,5 @@ with tempfile.TemporaryDirectory(prefix='nexus-nfs-rpc-rejection-') as directory
     work=Path(directory);test=work/'test.c';test.write_text(fixture)
     for opt in ('-O0','-O2'):
         binary=work/('test'+opt)
-        subprocess.run(['gcc','-std=c11',opt,'-UNDEBUG','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all',str(test),'-o',str(binary)],check=True)
+        subprocess.run(['gcc','-std=c11',opt,'-UNDEBUG','-Wall','-Wextra','-Werror','-no-pie','-fsanitize=address,undefined','-fno-sanitize-recover=all',str(test),'-o',str(binary)],check=True)
         subprocess.run([str(binary)],check=True)

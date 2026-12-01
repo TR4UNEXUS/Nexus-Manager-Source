@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/network_rate.hpp"
+#include "nexus/transfer_activity.hpp"
+#include "nexus/progress_presentation.hpp"
+#include "nexus/task_progress.hpp"
+#define R_SUCCEEDED(x) ((x)==0)
 #include "nexus/progress_safety.hpp"
 #include <algorithm>
 #include <atomic>
@@ -19,6 +23,7 @@ u64 armGetSystemTick(){return now.load();}u64 armTicksToNs(u64 tick){return tick
 unsigned signals{},unprotects{};void ueventSignal(int*){++signals;}void nexusWatchdogUnprotect(){++unprotects;}
 struct Clock{void Update(){}};
 struct ProgressBox {
+    struct {unsigned result{};}m_thread_data; bool m_transfer_log{};nexus::progressui::ByteCursor m_byte_cursor;nexus::TaskProgress m_task_progress;
     std::mutex m_mutex;Clock m_timestamp;nexus::safety::ProgressState m_safety;
     s64 m_size{},m_offset{},m_last_offset{},m_speed{};bool m_detailed{},m_overall{},m_finishing{},m_protected{};
     std::string m_transfer,m_progress_note,m_byte_detail;
@@ -59,7 +64,7 @@ int main(){
     now=1500*ms;sample=box.Sample();assert(sample.received==3*MiB&&Near(sample.bytes_per_second,2*MiB));
     box.SetDetailedProgress(50,"Verify","local work","still connected");
     box.SetOverallTransfer(1,2,"child",false);box.NewTransfer("child").UpdateTransfer(100,100);
-    now=2*sec;sample=box.Sample();assert(sample.received==3*MiB&&sample.bytes_per_second==0&&box.m_offset==50);
+    now=2*sec;sample=box.Sample();assert(sample.received==3*MiB&&sample.bytes_per_second==0&&box.m_offset==5000&&box.m_size==10000);
     // Concurrent worker writes and render samples use the production mutex.
     now=3*sec;ProgressBox concurrent;concurrent.BeginNetworkTransfer();
     std::vector<std::thread> workers;

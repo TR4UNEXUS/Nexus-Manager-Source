@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix='nexus-network-session-') as directory:
     source.write_text(fixture)
     for optimization in ('-O0', '-O2'):
         binary = work / ('test' + optimization)
-        subprocess.run(['g++', '-std=c++20', optimization, '-g', '-UNDEBUG',
+        subprocess.run(['g++','-include',str(root/'sphaira/include/nexus/localize.hpp'), '-std=c++20', optimization, '-g', '-UNDEBUG',
                         '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers',
                         '-fsanitize=undefined', '-fno-sanitize-recover=all',
                         '-I', str(root / 'sphaira/include'), str(source),

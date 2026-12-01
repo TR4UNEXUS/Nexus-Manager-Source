@@ -73,7 +73,7 @@ Result RememberLinkedSource(u64 family,const std::string& path){
     const bool saved=fwrite(path.data(),1,path.size(),f)==path.size()&&fflush(f)==0&&fsync(fileno(f))==0;
     const auto closed=fclose(f);R_UNLESS(saved&&!closed,nexus::Unavailable);return 0;
 }
-Result LinkedSourcePaths(u64 gen,u64 family,std::set<std::string>& paths){
+Result LocalLinkedSourcePaths(u64 family,std::set<std::string>& paths){
     paths.clear();auto dir="sdmc:"+OwnedDir(family);DIR* d=opendir(dir.c_str());
     if(d){ON_SCOPE_EXIT(closedir(d));while(auto* e=readdir(d)){
         const std::string leaf=e->d_name;if(leaf.size()!=64||!nexus::directplay::Hex(leaf))continue;
@@ -82,6 +82,10 @@ Result LinkedSourcePaths(u64 gen,u64 family,std::set<std::string>& paths){
         std::string path(buf,n);if(nexus::directplay::SafePath(path))paths.insert(path);
         R_UNLESS(paths.size()<=1024,nexus::Invalid);
     }}else if(errno!=ENOENT)return nexus::Unavailable;
+    return 0;
+}
+Result LinkedSourcePaths(u64 gen,u64 family,std::set<std::string>& paths){
+    R_TRY(LocalLinkedSourcePaths(family,paths));
     std::vector<PcDirectPlay> synced;R_TRY(ListPcDirectPlay(gen,synced,nullptr,true));nexus::Client usb;
     for(const auto& item:synced)if(item.family==family){
         nexus::Info info{};const auto file=RequestPath(item);R_TRY(usb.Stat(gen,file,info));

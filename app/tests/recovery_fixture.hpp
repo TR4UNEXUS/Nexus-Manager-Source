@@ -151,3 +151,5 @@ namespace sphaira::nexusapp {
 // The real encrypted metadata adapter and core have separate integrity tests.
 inline bool DecodeVerifiedMeta(const keys::Keys&,std::span<const u8>,nexus::usb_import::Meta&){return false;}
 }
+
+namespace nexus::titles {template<class Key> std::string GameName(const Key&,u64){return {};}}

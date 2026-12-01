@@ -16,8 +16,9 @@ using u8=uint8_t;using u32=uint32_t;using u64=uint64_t;using s64=int64_t;using R
 #define R_UNLESS(c,r) do{if(!(c))return r;}while(false)
 #define R_SUCCEED() return 0
 #define ON_SCOPE_EXIT(...) ((void)0)
-constexpr Result Result_NspInvalidHeader=51,Result_YatiNczSectionNotFound=52,Result_YatiCertNotFound=53,Result_YatiInvalidNcaSha256=54;
+constexpr Result Result_YatiNcaNotFound=55,Result_NspInvalidHeader=51,Result_YatiNczSectionNotFound=52,Result_YatiCertNotFound=53,Result_YatiInvalidNcaSha256=54;
 constexpr u8 NcmContentType_Meta=0;
+namespace nca{constexpr u8 ContentType_Meta=1;}
 void log_write(const char*,...){}
 struct FsRightsId{u8 c[16]{};};
 namespace keys{void parse_hex_key(u8*,const char*){}}
@@ -26,13 +27,13 @@ namespace ui{struct ProgressBox{void TransferEvent(const char*){}};struct Progre
 namespace source{struct Base{bool finished{};Result eof_error{};s64 minimum{};Result FinishRead(s64 n){minimum=n;if(eof_error)return eof_error;finished=true;return 0;}};}
 namespace container{struct CollectionEntry{std::string name;s64 offset{},size{};};using Collections=std::vector<CollectionEntry>;}
 struct NcaCollection:container::CollectionEntry{
- struct Header{u64 size{};}header;u8 type{};u8 expected_hash[32]{},source_digest[32]{};u64 expected_size{};bool has_expected_hash{},package_bytes{},verified_alias{};
+ struct Header{u64 size{};u8 content_type{};}header;u8 type{};u8 expected_hash[32]{},source_digest[32]{};u64 expected_size{};bool has_expected_hash{},package_bytes{},verified_alias{};
  struct Written{u64 key{};}usb_written;
 };
 struct CnmtCollection:NcaCollection{std::vector<NcaCollection> ncas;};
 struct TikCollection{FsRightsId rights_id;std::vector<u8> ticket,cert;};
 struct Outcome{u32 installed_records{},skipped_records{};};
-struct ConfigOverride{Outcome* outcome{};bool use_package_hashes{};};
+struct ConfigOverride{Outcome* outcome{};bool use_package_hashes{},cartridge_members{};};
 struct Requirement{std::string name;u64 size{};std::array<u8,32> hash{};};
 std::vector<Requirement> required;unsigned publications{},ticket_calls{},writes{},corrupt_index=999;bool bad_size{},fail_publish{},alias{};
 u64 VerificationKey(const NcaCollection& n,u64 gen){assert(n.has_expected_hash);return n.expected_size+gen;}
@@ -50,7 +51,8 @@ struct Yati{
   n.header.size=it->size+(bad_size?1:0);std::memcpy(n.source_digest,it->hash.data(),32);
   if(size_t(it-required.begin())==corrupt_index)n.source_digest[31]^=1;return 0;
  }
- Result InstallCnmtNca(std::span<TikCollection>,CnmtCollection& meta,const container::Collections& entries){
+ Result InstallCnmtNca(std::span<TikCollection>,CnmtCollection& meta,const container::Collections& entries){return ReadInstalledCnmt(meta,entries);}
+ Result ReadInstalledCnmt(CnmtCollection& meta,const container::Collections& entries){
   for(const auto& r:required){auto found=std::find_if(entries.begin(),entries.end(),[&](const auto& e){return e.name==r.name;});assert(found!=entries.end());
    NcaCollection n{*found};n.has_expected_hash=true;n.verified_alias=alias;n.expected_size=r.size;n.type=7;memcpy(n.expected_hash,r.hash.data(),32);meta.ncas.push_back(n);
   }return 0;

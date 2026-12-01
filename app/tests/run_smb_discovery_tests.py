@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory(prefix='nexus-smb-discovery-') as directory:
     host_link_flags=['-no-pie'] if '--address-sanitizer' in sys.argv else []
     for index,source in enumerate((root/'tests/smb_discovery_tests.cpp',extracted)):
         binary=work/('tests'+str(index))
-        subprocess.run(['g++','-std=c++20','-O1','-g','-UNDEBUG','-Wall','-Wextra','-Werror',
+        subprocess.run(['g++','-include',str(root/'sphaira/include/nexus/localize.hpp'),'-std=c++20','-O1','-g','-UNDEBUG','-Wall','-Wextra','-Werror',
             '-Wno-misleading-indentation','-fsanitize='+sanitizer,'-fno-omit-frame-pointer',*host_link_flags,
             '-I',str(root/'sphaira/include'),str(source),'-o',str(binary)],check=True)
         subprocess.run([str(binary)],check=True,timeout=30,env={**os.environ,'ASAN_OPTIONS':'handle_segv=0:abort_on_error=1'})

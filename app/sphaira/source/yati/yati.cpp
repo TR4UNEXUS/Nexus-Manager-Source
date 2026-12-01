@@ -16,6 +16,7 @@
 #include "yati/source/stream_file.hpp"
 #include "yati/container/nsp.hpp"
 #include "yati/container/xci.hpp"
+#include "yati/container/direct_xci.hpp"
 #include "msp.hpp"
 
 #include "yati/nx/ncz.hpp"
@@ -427,6 +428,7 @@ struct Yati {
     Result InstallNcaInternal(std::span<TikCollection> tickets, NcaCollection& nca);
     Result InstallCnmtNca(std::span<TikCollection> tickets, CnmtCollection& cnmt, const container::Collections& collections);
     Result FindContent(const NcmPackagedContentInfo&, u64 owner, const container::Collections&, const container::CollectionEntry*&);
+    Result ReadInstalledCnmt(CnmtCollection& cnmt, const container::Collections& collections);
     Result ReadSourceExact(void* data, s64 offset, s64 size, Result invalid_read = Result_YatiInvalidNcaReadSize);
 
     Result readFuncInternal(ThreadData* t);
@@ -1651,7 +1653,7 @@ Result Yati::InstallNca(std::span<TikCollection> tickets, NcaCollection& nca) {
     } else if (nca.skipped) {
         R_TRY(ncmContentStorageGetPath(std::addressof(cs), path, sizeof(path), std::addressof(nca.content_id)));
     } else {
-        pbox->ContentPhase(destination->IsUsb()?"Flushing to USB"_nx:"Flushing to SD"_nx);
+        pbox->ContentPhase(destination->IsUsb() ? "Flushing to USB"_nx : storage_id==NcmStorageId_BuiltInUser ? "Flushing to system memory"_nx : "Flushing to SD"_nx);
         R_TRY(ncmContentStorageFlushPlaceHolder(std::addressof(cs)));
         pbox->ContentPhase("Saved / awaiting registration"_nx);
         nca.usb_written.flushed=true;
@@ -1757,7 +1759,10 @@ Result Yati::FindContent(const NcmPackagedContentInfo& packed, u64 owner,
 Result Yati::InstallCnmtNca(std::span<TikCollection> tickets, CnmtCollection& cnmt, const container::Collections& collections) {
     diagnostic_title=0; // A previous CNMT must never be blamed for this one's failure.
     R_TRY(InstallNca(tickets, cnmt));
+    return ReadInstalledCnmt(cnmt,collections);
+}
 
+Result Yati::ReadInstalledCnmt(CnmtCollection& cnmt,const container::Collections& collections) {
     fs::FsPath path;
     nexusapp::MetadataStage stage;
     if(!linked_package.empty()) {
@@ -2714,6 +2719,14 @@ Result InstallInternalStream(ui::ProgressBox* pbox, source::Base* source, contai
             } else {
                 yati->diagnostic_title=0; // Forward-only content may precede its owner metadata.
                 R_TRY(yati->InstallNca(tickets, nca));
+                if(override.cartridge_members && nca.header.content_type==nca::ContentType_Meta){
+                    // Its name contains only the content ID. The stream already
+                    // wrote the archive; parse metadata from that same placeholder.
+                    auto& cnmt=cnmts.emplace_back(std::move(nca));
+                    ncas.pop_back();
+                    cnmt.type=NcmContentType_Meta;
+                    R_TRY(yati->ReadInstalledCnmt(cnmt,collections));
+                }
             }
         } else if (collection.name.ends_with(".tik") || collection.name.ends_with(".cert")) {
             R_UNLESS(!nexus::archive::Canonical(collection.name).empty(), Result_YatiCertNotFound);
@@ -2743,6 +2756,7 @@ Result InstallInternalStream(ui::ProgressBox* pbox, source::Base* source, contai
         end=std::max(end,entry.offset+entry.size);
     }
     R_TRY(source->FinishRead(end));
+    R_UNLESS(!cnmts.empty(),Result_YatiNcaNotFound);
     pbox->TransferEvent("Upload complete. Checking content metadata before registration."_nx);
 
     // Bind every streamed digest to its full CNMT hash/expanded size before
@@ -3194,14 +3208,16 @@ namespace {
 Result MatchConvertedPackage(ui::ProgressBox* p,const LinkedPackageSource& original,
                              const LinkedPackageSource& candidate,const container::Collections& source_entries,
                              const container::Collections& expected,std::string& detail,bool quick_link) {
-    container::Nsp parser(candidate.reader,candidate.size);
+    container::Nsp nsp(candidate.reader,candidate.size);
+    container::Xci xci(candidate.reader,candidate.size);
+    const bool cartridge=nexus::package::Classify(candidate.path)==nexus::package::Kind::Xci;
     container::Collections found;
     auto conflict=[&]()->Result {
-        detail="This USB folder already contains a different NSP with the same name. Rename one package and try again."_nx;
+        detail="This USB folder already contains a different package with the same name. Rename one package and try again."_nx;
         return nexus::Invalid;
     };
-    const auto parsed=parser.GetCollections(found);
-    if(parsed==Result_NspInvalidHeader || parsed==Result_NspBadMagic)return conflict();
+    const auto parsed=cartridge?xci.GetCollections(found):nsp.GetCollections(found);
+    if(parsed==Result_NspInvalidHeader || parsed==Result_NspBadMagic || parsed==Result_XciBadMagic || parsed==Result_XciInvalidHeader)return conflict();
     R_TRY(parsed);
     if(found.size()!=expected.size())return conflict();
     std::map<std::string,const container::CollectionEntry*> members;
@@ -3209,7 +3225,7 @@ Result MatchConvertedPackage(ui::ProgressBox* p,const LinkedPackageSource& origi
         if(!members.emplace(nexus::files::Fold(part.name),&part).second)return conflict();
     std::vector<u8> bytes(512*1024),comparison(bytes.size());
     u64 checked{};
-    p->NewTransfer(quick_link ? "Adding game to HOME"_nx : "Checking existing NSP"_nx);
+    p->NewTransfer(quick_link ? "Adding game to HOME"_nx : "Checking existing game package"_nx);
     for(size_t i=0;i<expected.size();++i) {
         const auto& src=source_entries[i];
         const auto key=nexus::files::Fold(expected[i].name);
@@ -3267,8 +3283,9 @@ Result PrepareGameFolderNsp(ui::ProgressBox* p,nexus::Client& usb,u64 generation
                             const std::string& dest,const LinkedPackageSource* existing,std::string& detail,bool quick_link) {
     using Kind=nexus::package::Kind;
     const auto kind=nexus::package::Classify(input.path);
+    const bool legacy_nsp=existing && kind==Kind::Xcz && nexus::package::Classify(dest)==Kind::Nsp;
     R_UNLESS((kind==Kind::Nsz || kind==Kind::Xcz) && input.reader && input.size && input.size<=INT64_MAX &&
-             nexus::files::Safe(dest) && nexus::package::EqualAscii(dest,input.path.substr(0,input.path.size()-4)+".nsp"),
+             nexus::files::Safe(dest) && nexus::package::EqualAscii(dest,input.path.substr(0,input.path.size()-4)+(kind==Kind::Xcz&&!legacy_nsp?".xci":".nsp")),
              nexus::Invalid);
     R_TRY(p->ShouldExitResult());
     R_TRY(usb.Check(generation));
@@ -3312,18 +3329,24 @@ Result PrepareGameFolderNsp(ui::ProgressBox* p,nexus::Client& usb,u64 generation
     R_UNLESS(header_bound<=(32U<<20) && body_size<=INT64_MAX-header_bound,nexus::Invalid);
     p->SetTitle(nexus::files::Leaf(dest));
     if(existing)return MatchConvertedPackage(p,input,*existing,original,output,detail,quick_link);
-    s64 total{};const auto header=container::Nsp::Build(output,total);
-    R_UNLESS(total>0 && u64(total)==header.size()+body_size,nexus::Invalid);
+    s64 total{};
+    std::vector<u8> header;
+    if(kind==Kind::Xcz){
+        R_TRY(container::BuildDirectXci(*input.reader,original,output,header,total,sha256CalculateHash));
+    }else{
+        header=container::Nsp::Build(output,total);
+        R_UNLESS(total>0 && u64(total)==header.size()+body_size,nexus::Invalid);
+    }
     if(u64(total)>UINT32_MAX && nexus::UsbReportsFat32(generation)) {
-        detail="This NSP is larger than the FAT32 file limit. Use an exFAT USB drive."_nx;
+        detail="This game package is larger than the FAT32 file limit. Use an exFAT USB drive."_nx;
         return nexus::Invalid;
     }
     nexus::PreparedUsbMember staged;
     auto check=[&](){return p->ShouldExitResult();};
-    p->NewTransfer("Converting to NSP"_nx);
+    p->NewTransfer(kind==Kind::Xcz?"Converting XCZ to XCI"_nx:"Converting NSZ to NSP"_nx);
     const auto started=staged.BeginPackage(usb,generation,dest,total,check);
     if(started==nexus::PreparedNoSpace) {
-        detail="There is not enough space on USB for the converted NSP."_nx;
+        detail="There is not enough space on USB for the converted game."_nx;
         detail+="\n"+std::string("Required space"_nx)+": "+utils::formatSizeStorage(total);
         nexus::Space space{};
         if(R_SUCCEEDED(usb.GetSpace(generation,space)))detail+="\n"+std::string("Free space"_nx)+": "+utils::formatSizeStorage(space.free);
@@ -3366,8 +3389,14 @@ Result PrepareGameFolderNsp(ui::ProgressBox* p,nexus::Client& usb,u64 generation
             }
         }
         R_UNLESS(written-base==u64(out.size),nexus::Invalid);
+        if(kind==Kind::Xcz){
+            constexpr u8 zero[512]{};
+            const auto padding=container::XciPadding(out.size);
+            R_TRY(staged.Append(zero,padding));
+            written+=padding;
+        }
     }
-    p->NewTransfer("Checking converted NSP"_nx);
+    p->NewTransfer("Checking converted game"_nx);
     u64 checked{};
     return staged.PublishPackage(header,check,[&](u64 done,u64 length) {
         p->AddTransferBytes(done-checked);checked=done;
@@ -3503,6 +3532,7 @@ Result InstallFromSource(ui::ProgressBox* pbox, source::Base* source, const fs::
 
     R_UNLESS(container, Result_YatiContainerNotFound);
     auto options=override;
+    options.cartridge_members=kind==nexus::package::Kind::Xci || kind==nexus::package::Kind::Xcz;
     options.use_package_hashes=kind==nexus::package::Kind::Nsz && override.nexus_target.has_value() &&
         !override.reuse_existing_usb_only && override.linked_usb_package.empty() && !override.ticket_only.value_or(false);
     return InstallFromContainer(pbox, container.get(), options);
@@ -3548,7 +3578,15 @@ Result InstallFromCollections(ui::ProgressBox* pbox, source::Base* source, const
     }
     // Previously an empty/unrecognized CNMT list could return success after
     // doing nothing. Reject before services, placeholders or tickets change.
-    if(!nexus::install::HasRecognizedMetadata(prepared)) {
+    if(override.cartridge_members && !source->IsStream()){
+        keys::Keys cart_keys{};R_TRY(keys::parse_keys(cart_keys,true));
+        for(auto& member:prepared){
+            NcmContentId id{};
+            if(!nexus::compat::ContentName(member.name,&id))continue;
+            nca::Header header{};R_TRY(ReadCartridgeMember(*source,cart_keys,member,header));
+        }
+    }
+    if(!(override.cartridge_members && source->IsStream()) && !nexus::install::HasRecognizedMetadata(prepared)) {
         if(override.diagnostic)override.diagnostic->Set(nexus::install::Failure::Metadata);
         return Result_YatiNcaNotFound;
     }

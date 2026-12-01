@@ -4,6 +4,9 @@
 #include "nexus/lifecycle.hpp"
 #include "nexus/transfer.hpp"
 #include "app.hpp"
+#include "nexus/paired_files.hpp"
+#include "defines.hpp"
+#include <charconv>
 #include <cstring>
 #include <memory>
 namespace sphaira::nexusfiles {
@@ -230,4 +233,180 @@ Result Delete(ui::ProgressBox* p,const DeletePlan& plan,Report& report){
         IO io(p,plan.source.usb,plan.source.generation,false,0,false,plan.source.item.path);R_TRY(io.Open());return nexus::files::QuickDelete(io,plan.source.usb,plan.snapshot,report);};
     const auto rc=run();if(R_FAILED(rc))Failure(report,false,true,{});return rc;
 }
+
+std::string ReviewIdentity(bool usb,u64 gen,const Snapshot& snap){
+    std::vector<std::string> names;
+    for(const auto& e:snap.entries)names.push_back((e.directory?"D":"F")+std::to_string(e.size)+"\t"+e.path+"\n");
+    std::sort(names.begin(),names.end());
+    std::string h=(usb?"USB":"SD")+std::to_string(gen)+"\t"+snap.root+"\n";
+    Sha256Context ctx{};sha256ContextCreate(&ctx);sha256ContextUpdate(&ctx,h.data(),h.size());
+    for(const auto& n:names)sha256ContextUpdate(&ctx,n.data(),n.size());
+    u8 digest[32];sha256ContextGetHash(&ctx,digest);std::string hex;
+    constexpr char digits[]="0123456789abcdef";
+    for(u8 b:digest){hex+=digits[b>>4];hex+=digits[b&15];}return hex;
+}
+
+namespace {
+std::vector<std::string> Fields(std::string_view spec){
+    std::vector<std::string> fields;
+    while(fields.size()<9){
+        auto end=spec.find('|');fields.emplace_back(spec.substr(0,end));
+        if(end==spec.npos)return fields;
+        spec.remove_prefix(end+1);
+    }
+    return {};
+}
+bool Number(const std::string& value,u64& n){
+    const auto [end,err]=std::from_chars(value.data(),value.data()+value.size(),n);
+    return !value.empty()&&err==std::errc{}&&end==value.data()+value.size();
+}
+bool Media(const std::string& s){return s=="SD"||s=="USB";}
+bool UserDirectory(const std::string& path){
+    if(!SafeDirectory(path))return false;
+    const auto lower=Fold(path);
+    for(auto reserved:{"/atmosphere/usb_content","/bootloader","/nexus","/switch/nexusmanager","/nexuslibrary"})
+        if(Within(lower,reserved))return false;
+    return true;
+}
+bool BrowserRemovable(const std::string& path){
+    if(!Safe(path)||!UserDirectory(path))return false;
+    const auto lower=Fold(path);
+    // Some approved parent directories contain firmware, user data, or the running manager.
+    for(auto root:{"/switch","/atmosphere","/config","/atmosphere/package3","/payload.bin"}){
+        if(lower==root)return false;
+    }
+    return true;
+}
+Result ReviewBrowserDeletion(ui::ProgressBox* p,const std::vector<std::string>& f,DeletePlan& plan,std::string& detail){
+    u64 generation{},bytes{};
+    R_UNLESS(f.size()==5&&Media(f[0])&&Number(f[1],generation)&&generation&&
+             (f[2]=="F"||f[2]=="D")&&Number(f[3],bytes)&&BrowserRemovable(f[4]),nexus::Invalid);
+    Selection selected{f[0]=="USB",generation,{Leaf(f[4]),f[4],bytes,f[2]=="D"}};
+    R_TRY(PrepareDelete(p,selected,plan,detail));
+    for(const auto& entry:plan.snapshot.entries)
+        R_UNLESS(UserDirectory(plan.snapshot.root+entry.path),nexus::Invalid);
+    return 0;
+}
+Result BrowseDirectory(std::string_view path,bool usb,std::string& out){
+    R_UNLESS(Canonical(path),nexus::Invalid);
+    u64 gen{};R_TRY(VolumeGeneration(nullptr,usb,gen));
+    std::vector<nexusapp::Item> items;u64 read_gen=usb?gen:0;
+    R_TRY(nexusapp::ListFiles(usb,std::string(path),items,read_gen));
+    out="NXDIR1\t"+std::to_string(gen)+"\n";
+    for(const auto& e:items){
+        if(!Canonical(e.path)||e.path!=Child(path,e.name)||e.name.find('/')!=e.name.npos)continue;
+        out+=(e.directory?"D\t":"F\t")+std::to_string(e.size)+"\t"+e.name+"\n";
+        R_UNLESS(out.size()<=8*1024*1024,nexus::Invalid);
+    }
+    u64 current{};R_TRY(VolumeGeneration(nullptr,usb,current));R_UNLESS(current==gen,nexus::Unavailable);return 0;
+}
+Result UploadFromPc(const std::vector<std::string>& f,u64 bytes,const nexus::wifi::Read& read,const nexus::wifi::Send& send){
+    u64 gen{};
+    R_UNLESS(f.size()==4&&Media(f[0])&&Number(f[1],gen)&&gen&&f[2].size()==64&&bytes<=MaxBytes,nexus::Invalid);
+    const bool usb=f[0]=="USB";const auto& dest=f[3];
+    R_UNLESS(Safe(dest)&&UserDirectory(dest)&&UserDirectory(Parent(dest)),nexus::Invalid);
+    Digest expected{};
+    for(size_t i=0;i<32;++i){
+        const char* first=f[2].data()+i*2;unsigned b{};auto r=std::from_chars(first,first+2,b,16);
+        R_UNLESS(r.ec==std::errc{}&&r.ptr==first+2,nexus::Invalid);expected[i]=u8(b);
+    }
+    IO io(nullptr,usb,gen,usb,gen,true,{},dest);
+    R_TRY(io.Open());R_TRY(CheckSpelling(io,usb,Parent(dest)));
+    Entry e;bool exists{};R_TRY(io.Stat(usb,dest,e,exists));R_UNLESS(!exists,IO::Conflict);
+    R_TRY(io.Preflight(bytes));
+    std::string stage;R_TRY(io.NewStage(false,bytes,stage));
+    bool published=false;
+    ON_SCOPE_EXIT(if(!published){
+        io.Flush(usb);
+        IO cleanup(nullptr,usb,gen,false,0,false,stage);
+        if(R_SUCCEEDED(cleanup.Open())&&R_SUCCEEDED(cleanup.Remove(usb,stage,bytes,false)))cleanup.Flush(usb);
+    });
+    R_UNLESS(send("READY\n",6),nexus::Unavailable);
+    std::vector<u8> buffer(256*1024);
+    for(u64 offset=0;offset<bytes;){
+        size_t count=std::min<u64>(buffer.size(),bytes-offset),filled=0;
+        while(filled<count){int n=read(buffer.data()+filled,count-filled);R_UNLESS(n>0&&size_t(n)<=count-filled,nexus::Unavailable);filled+=n;}
+        R_TRY(io.Write(usb,stage,offset,buffer.data(),count));offset+=count;
+    }
+    R_TRY(io.Flush(usb));Digest got{};
+    R_TRY(HashFile(io,usb,stage,bytes,got,buffer));
+    io.EndRead();R_UNLESS(expected==got,nexus::Invalid);
+    R_TRY(io.Publish(stage,dest,false));published=true;return io.Flush(usb);
+}
+}
+bool BrowserRequest(std::string_view op,std::string_view path,u64 size,const nexus::wifi::Read& read,const nexus::wifi::Send& send){
+    auto reply=[&](const std::string& s){return send(s.data(),s.size());};
+    Result rc{};
+    if(op=="BROWSESD"||op=="BROWSEUSB"){
+        if(size)return false;
+        std::string body;rc=BrowseDirectory(path,op=="BROWSEUSB",body);
+        if(R_SUCCEEDED(rc))return reply("DATA "+std::to_string(body.size())+"\n")&&reply(body);
+    }else if(op=="FILEREVIEW"){
+        if(size)return false;
+        DeletePlan plan;std::string detail;
+        rc=ReviewBrowserDeletion(nullptr,Fields(path),plan,detail);
+        if(R_SUCCEEDED(rc)){
+            const auto& snap=plan.snapshot;
+            auto files=std::count_if(snap.entries.begin(),snap.entries.end(),[](const auto& e){return !e.directory;});
+            auto body="NXDEL1\t"+ReviewIdentity(plan.source.usb,plan.source.generation,snap)+"\t"+
+                std::to_string(files)+"\t"+std::to_string(snap.entries.size()-files)+"\t"+std::to_string(snap.bytes)+"\n";
+            return reply("DATA "+std::to_string(body.size())+"\n")&&reply(body);
+        }
+    }else if(op=="FILEDIR"){
+        auto f=Fields(path);u64 gen{};
+        if(size||f.size()!=3||!Media(f[0])||!Number(f[1],gen)||!gen||!Safe(f[2])||!UserDirectory(f[2]))return false;
+        const bool usb=f[0]=="USB";
+        auto create=[&]()->Result{
+            IO io(nullptr,usb,gen,usb,gen,true,{},f[2]);R_TRY(io.Open());R_TRY(CheckSpelling(io,usb,Parent(f[2])));
+            Entry existing;bool exists{};R_TRY(io.Stat(usb,f[2],existing,exists));
+            if(exists){R_UNLESS(existing.directory,IO::Conflict);return CheckSpelling(io,usb,f[2]);}
+            std::string stage;R_TRY(io.NewStage(true,0,stage));
+            auto publish=io.Publish(stage,f[2],true);
+            if(R_FAILED(publish)){
+                IO cleanup(nullptr,usb,gen,false,0,false,stage);
+                if(R_SUCCEEDED(cleanup.Open()))cleanup.Remove(usb,stage,0,true);
+                return publish;
+            }
+            return io.Flush(usb);
+        };
+        rc=create();if(R_SUCCEEDED(rc))return reply("OK\n");
+    }else if(op=="FILEPUT"){
+        rc=UploadFromPc(Fields(path),size,read,send);
+        if(R_SUCCEEDED(rc))return reply("OK\n");
+    }else return false;
+    if(rc==IO::Conflict)return reply("EXISTS\n");
+    char msg[24];snprintf(msg,sizeof(msg),"FAILED %08X\n",unsigned(rc));return reply(msg);
+}
+Result RemoveFromPc(ui::ProgressBox* p,const std::string& spec,std::string& detail){
+    detail="The drive or selection changed. Refresh the folder and review it again."_nx;
+    const auto split=spec.find('|');
+    R_UNLESS(split==64,nexus::Invalid);
+    DeletePlan plan;
+    R_TRY(ReviewBrowserDeletion(p,Fields(std::string_view(spec).substr(split+1)),plan,detail));
+    detail="The folder changed after you reviewed it. Refresh and select it again."_nx;
+    R_UNLESS(ReviewIdentity(plan.source.usb,plan.source.generation,plan.snapshot)==spec.substr(0,split),nexus::Invalid);
+    Report report;
+    auto rc=Delete(p,plan,report);
+    detail=report.detail;
+    return rc;
+}
+Result PasteFromPc(ui::ProgressBox* p,const std::string& spec,std::string& detail){
+    auto f=Fields(spec);u64 src_gen{},dst_gen{},size{};
+    detail="The clipboard item or destination is no longer available. Refresh both folders."_nx;
+    R_UNLESS(f.size()==9 && (f[0]=="CUT"||f[0]=="COPY") && Media(f[1])&&Number(f[2],src_gen)&&src_gen&&
+        (f[3]=="D"||f[3]=="F")&&Number(f[4],size)&&Safe(f[5])&&UserDirectory(f[5])&&
+        Media(f[6])&&Number(f[7],dst_gen)&&dst_gen&&UserDirectory(f[8]),nexus::Invalid);
+    const bool cut=f[0]=="CUT",from_usb=f[1]=="USB",to_usb=f[6]=="USB";
+    R_UNLESS(UserDirectory(Child(f[8],Leaf(f[5]))),nexus::Invalid);
+    if(cut){
+        // A move of an ancestor must not remove any protected subtree.
+        for(auto reserved:{"/atmosphere/usb_content","/bootloader","/nexus","/switch/nexusmanager","/nexuslibrary"})
+            R_UNLESS(!Within(reserved,Fold(f[5])),nexus::Invalid);
+    }
+    Selection source{from_usb,src_gen,{Leaf(f[5]),f[5],size,f[3]=="D"}};
+    Plan plan;R_TRY(PrepareTransfer(p,source,to_usb,dst_gen,f[8],cut,plan,detail));
+    Report report;const auto rc=Transfer(p,plan,report);detail=report.detail;return rc;
+}
+
+
 }

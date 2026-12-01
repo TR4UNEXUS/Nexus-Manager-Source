@@ -92,6 +92,19 @@ bool Walk(IO& io,const std::string& root,const std::string& rel,size_t parent,un
 }
 }
 bool Title(const std::string& s,uint64_t* out){if(!Hex(s,16,16))return false;uint64_t n=0;for(char c:Lower(s))n=(n<<4)|(c<='9'?c-'0':c-'a'+10);if(out)*out=n;return nexus_mod::GameId(n);}
+std::string ToolboxName(const Bytes& json,const std::string& folder_id){
+    if(json.empty()||json.size()>8192||!Hex(folder_id,16,16))return {};
+    auto doc=yyjson_read(reinterpret_cast<const char*>(json.data()),json.size(),0);
+    if(!doc)return {};
+    const auto root=yyjson_doc_get_root(doc);
+    auto name=Str(root,"name");
+    auto tid=Str(root,"tid");
+    yyjson_doc_free(doc);
+    if(tid.starts_with("0x")||tid.starts_with("0X"))tid.erase(0,2);
+    if(Lower(tid)!=Lower(folder_id)||name.size()>96||name.empty()||
+       std::any_of(name.begin(),name.end(),[](unsigned char c){return c<32||c==127;}))return {};
+    return name;
+}
 bool BuildIndex(IO& io,const std::string& root,const std::string& title,const Bytes& token,Bytes& result,uint64_t& total,size_t& count){
     uint64_t tid;if(!Title(title,&tid)||!Path(root,true)||token.size()!=16)return io.Fail("Invalid title/root/marker."_nx);
     std::vector<Node> dirs,files;if(!Walk(io,root,"",0,0,dirs,files))return false;if(files.empty())return io.Fail("RomFS has no files."_nx);

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/library_exchange.hpp"
+#include "nexus/pc_direct_play.hpp"
+#include "nexus/shared_library_format.hpp"
+#include "nexus/mod_contents.hpp"
+#include <sys/stat.h>
 #include "nexus/paired_removal.hpp"
 #include "nexus/port_manager.hpp"
 #include "nexus/file_manager.hpp"
@@ -22,6 +26,7 @@ namespace {
 constexpr size_t Limit=8*1024*1024;
 constexpr char Export[]="sdmc:/switch/nexusmanager/pc-library/library.tsv";
 constexpr char Inbox[]="sdmc:/switch/nexusmanager/pc-requests";
+std::set<u64> mod_games;
 std::string session;
 std::mutex review_mutex;
 std::optional<Request> wifi_review;
@@ -145,10 +150,18 @@ Result SaveBootMap(const UsbImportScan& scan,const std::atomic_bool& cancel){
     Header saved{};bool exists{};R_TRY(ReadSlot(usb,scan.generation,dest,saved,exists));
     R_UNLESS(exists&&saved.serial==next.serial&&saved.hash==next.hash,nexus::Invalid);return 0;
 }
+Result SaveModContents(ui::ProgressBox* p,u64 gen){
+    modcontents::Listing list;
+    R_TRY(modcontents::Scan(p,gen,list));
+    auto text=modcontents::Encode(list);
+    R_UNLESS(text.size()<=Limit,nexus::Invalid);
+    return WriteLocal(text,"sdmc:/switch/nexusmanager/pc-library/mods.tsv");
+}
 Result PrepareConnection(ui::ProgressBox* p,u64 gen,const std::string& ticket_result){
-    session.clear();offered.clear();offered_nros.clear();std::string nro_choices;std::array<u8,16> token{};randomGet(token.data(),token.size());
+    mod_games.clear();session.clear();offered.clear();offered_nros.clear();std::string nro_choices;std::array<u8,16> token{};randomGet(token.data(),token.size());
     const auto id=Hex(token.data(),token.size());std::string out="NXREMOTE1\t"+id+"\n";
-    if(gen)out+="notice\tDirect Play uploads available\n";
+    out+="notice\tWi-Fi installs to SD card and system memory available\nnotice\tMods contents listing available\nnotice\tPaired SD and USB browsers available\nnotice\tBrowser deletion available\nnotice\tPaired cleanup available\n";
+    if(gen)out+="notice\tDirect Play uploads available\nnotice\tShared USB libraries and game mods available\n";
     if(!ticket_result.empty())out+="notice\tTicket cleanup: "+Field(ticket_result)+"\n";
     ArtworkPages artwork(id);
     out+="volume\tinstall-usb\t"+Field(nexus::transfer::VolumeName(nexus::transfer::Use::InstallUsb))+"\n";
@@ -157,6 +170,20 @@ Result PrepareConnection(ui::ProgressBox* p,u64 gen,const std::string& ticket_re
     for(const auto& g:games){
         R_TRY(p->ShouldExitResult());std::vector<u8> icon;const auto name=Name(g.id,g.name,&icon);
         artwork.Add("g:"+Id(g.id),icon);
+        if(nexus_mod::GameId(g.id)){
+            mod_games.insert(g.id);
+            struct stat mod{};
+            if(stat(("sdmc:/switch/usbloader/mod-cache/"+Id(g.id)+".json").c_str(),&mod)==0&&S_ISREG(mod.st_mode))
+                out+="notice\tUSB mod registered "+Id(g.id)+"\n";
+            if(gen){
+                std::set<std::string> paths;
+                const auto links=LocalLinkedSourcePaths(g.id,paths);
+                if(R_FAILED(links)){
+                    paths.clear();out+="notice\tDirect Play source list incomplete for "+Id(g.id)+"\n";
+                }
+                for(const auto& path:paths)out+="notice\tDirect Play source "+Id(g.id)+" "+Field(path)+"\n";
+            }
+        }
         bool located=false;
         for(size_t i=0;i<3;++i)if(g.size_known[i]&&g.installed_bytes[i]){
             located=true;
@@ -220,6 +247,7 @@ Result PrepareConnection(ui::ProgressBox* p,u64 gen,const std::string& ticket_re
     R_UNLESS(out.size()<=Limit,nexus::Invalid);
     R_TRY(WriteLocal(out));artwork.PruneOlderPages();session=id;return 0;
 }
+bool IsModGame(u64 id){return !session.empty()&&mod_games.contains(id);}
 bool StartPairedRemoval(std::string_view selector){
     // nonce/session/exported-game-key. No file paths or caller-selected title IDs.
     if(selector.size()<=66 || selector[32]!='/' || selector[65]!='/' || session.size()!=32 ||

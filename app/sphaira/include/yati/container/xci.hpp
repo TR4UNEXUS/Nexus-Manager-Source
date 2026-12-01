@@ -65,7 +65,7 @@ struct Xci final : Base {
 private:
     bool m_rebuilt_xcz;
     Result ReadRootHeader(Root& out);
-    Result Hfs0GetPartition(source::Base* source, s64 off, Hfs0& out, s64 container_size = -1);
+    Result Hfs0GetPartition(source::Base* source, s64 off, Hfs0& out, s64 container_size = -1, bool xcz_root = false);
     Result ReadPartitionFromHfs0(source::Base* source, const Hfs0& root, u32 index, Partition& out);
 };
 

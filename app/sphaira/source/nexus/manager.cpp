@@ -577,19 +577,36 @@ Result LinkUsbPackages(ui::ProgressBox* progress,u64 generation,const std::vecto
         auto reader=std::make_unique<UsbSource>(generation,path,&usb);
         R_TRY(reader->GetOpenResult());
         R_UNLESS(reader->Size() && reader->Size()<=INT64_MAX,nexus::Invalid);
-        const auto resolved=nexus::linked_folder::LinkPath(path);
+        auto resolved=nexus::linked_folder::LinkPath(path);
         const auto kind=nexus::package::Classify(path);
         if(kind==nexus::package::Kind::Nsz || kind==nexus::package::Kind::Xcz) {
             ui::ProgressScope converting(progress,nexus::WorkPart(prepared,compressed.size(),prepare_range),
                                          nexus::WorkPart(prepared+1,compressed.size(),prepare_range));
             auto candidate=std::make_unique<UsbSource>(generation,resolved,&usb);
-            const auto present=candidate->GetOpenResult();
+            auto present=candidate->GetOpenResult();
             if(R_FAILED(present) && present!=MAKERESULT(2,1) && present!=MAKERESULT(140,205))return present;
             yati::LinkedPackageSource existing{candidate.get(),resolved,candidate->Size()};
-            const auto rc=yati::PrepareGameFolderNsp(progress,usb,generation,{reader.get(),path,reader->Size()},
+            const yati::LinkedPackageSource source{reader.get(),path,reader->Size()};
+            bool reused_legacy=false;
+            if(R_FAILED(present) && kind==nexus::package::Kind::Xcz){
+                const auto legacy_path=path.substr(0,path.size()-4)+".nsp";
+                auto legacy=std::make_unique<UsbSource>(generation,legacy_path,&usb);
+                if(R_SUCCEEDED(legacy->GetOpenResult())){
+                    yati::LinkedPackageSource sibling{legacy.get(),legacy_path,legacy->Size()};
+                    std::string reason;
+                    const auto match=yati::PrepareGameFolderNsp(progress,usb,generation,source,legacy_path,&sibling,reason,quick_link);
+                    if(R_SUCCEEDED(match)){
+                        resolved=legacy_path;candidate=std::move(legacy);present=0;reused_legacy=true;
+                    }else{
+                        R_TRY(progress->ShouldExitResult());R_TRY(usb.Check(generation));
+                        if(match!=nexus::Invalid)return match;
+                    }
+                }
+            }
+            const auto rc=reused_legacy?0:yati::PrepareGameFolderNsp(progress,usb,generation,source,
                                                       resolved,R_SUCCEEDED(present)?&existing:nullptr,detail,quick_link);
             if(R_FAILED(rc)) {
-                if(detail.empty())detail="Could not convert this package to NSP. The original was kept."_nx;
+                if(detail.empty())detail="Could not convert this game package. The original was kept."_nx;
                 detail+="\n"+path;
                 return rc;
             }
@@ -620,7 +637,7 @@ Result LinkUsbPackages(ui::ProgressBox* progress,u64 generation,const std::vecto
         detail="Game parts linked: "_nx+std::to_string(outcome.installed_records)+". "_nx+
             "Already linked, installed on other storage, or superseded: "_nx+std::to_string(outcome.skipped_records)+
             ". Keep the linked files at their current USB paths. You can add another update or DLC later."_nx;
-        if(used_converted)detail+="\n"+std::string("The converted NSP stays in the game folder. Keep any originals used by older links."_nx);
+        if(used_converted)detail+="\n"+std::string("The converted game stays in the game folder. Keep any originals used by older links."_nx);
     } else {
         detail=diagnostic.text;
         if(detail.empty())detail="The selected game files could not be linked. Check the USB connection and retry."_nx;

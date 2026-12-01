@@ -66,6 +66,17 @@ struct App {template<class T,class... A>static void Push(A&&...args){T value(std
 using namespace sphaira::ui;
 namespace ui=sphaira::ui;
 namespace view=sphaira::ui::usbimportview;
+using u64=std::uint64_t;
+struct UsbImportScan{};
+namespace sphaira::ui {
+struct UsbImportIcons{
+    explicit UsbImportIcons(std::shared_ptr<UsbImportScan>){}
+    void Stop(){}
+    int Get(NVGcontext*,u64){return 1;}
+    std::string Name(u64,const std::string& name){return name;}
+};
+namespace gfx{void drawImage(NVGcontext*,float,float,float,float,int,float){}}
+}
 // PRODUCTION_REVIEW_MENU
 static void ResetDraw(){text_draws.clear();cards.clear();buttons=0;assert(clips.empty());clip.reset();}
 static void CheckDraw(ReviewMenu& menu,size_t expected_rows,bool primary){

@@ -22,6 +22,7 @@ fixture=r'''
 #include <cassert>
 #include <cstdio>
 #include <cstdint>
+constexpr const char* operator""_nx(const char* text,size_t){return text;}
 using Result=int;using s32=int32_t;using FsRightsId=std::array<unsigned char,16>;
 #define R_TRY(x) do{auto rc=(x);if(rc)return rc;}while(0)
 #define R_UNLESS(x,r) do{if(!(x))return r;}while(0)

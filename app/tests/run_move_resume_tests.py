@@ -4,7 +4,7 @@ A=Path(__file__).resolve().parents[1]
 strip=lambda s:re.sub(r'^#(?:include|pragma)[^\n]*\n','',s,flags=re.M)
 s=(A/'sphaira/source/nexus/manager.cpp').read_text()
 parts=[s[s.index('constexpr Result Invalid ='):s.index('bool ForwarderAddressSpace(')],
-       s[s.index('Result AppMetas('):s.index('class UsbSource final')],
+       s[s.index('struct MoveSourceCheck {'):s.index('class UsbSource final')],
        s[s.index('static Result RemoveVerifiedSourceInSession('):s.index('Result RemoveVerifiedSource(')]]
 resume=s[s.index('Result ResumeMove('):s.index('Result ScanPlaceholders(')]
 checkpoint=strip((A/'sphaira/include/nexus/move_checkpoint.hpp').read_text())
