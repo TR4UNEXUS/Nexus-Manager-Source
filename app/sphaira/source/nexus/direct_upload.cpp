@@ -1,4 +1,5 @@
 #include "nexus/direct_upload.hpp"
+#include "nexus/direct_upload_writer.hpp"
 #include "nexus/shared_library_format.hpp"
 #include "nexus/library_exchange.hpp"
 #include "defines.hpp"
@@ -8,6 +9,7 @@
 #include <array>
 #include <charconv>
 #include <memory>
+#include <new>
 
 namespace nexus::directupload {
 sphaira::nexusapp::exchange::PairedRemoval<Link> links;
@@ -21,7 +23,7 @@ std::string Hex(const u8* bytes,size_t count){
     constexpr char digits[]="0123456789abcdef";std::string out;out.reserve(count*2);
     while(count--){const auto b=*bytes++;out+=digits[b>>4];out+=digits[b&15];}return out;
 }
-bool Receive(Client& usb,u64 gen,const std::string& dest,std::string_view hash,u64 size,const wifi::Read& read,const wifi::Send& send){
+bool Receive(Client& usb,u64 gen,const std::string& dest,std::string_view hash,u64 size,const wifi::Read& read,const wifi::Send& send,bool direct_file=false){
     auto reply=[&](std::string_view line){return send(line.data(),line.size());};
     Info info{};auto rc=usb.Stat(gen,dest,info);bool existing=R_SUCCEEDED(rc);
     if(!existing&&!Missing(rc))return false;
@@ -37,18 +39,52 @@ bool Receive(Client& usb,u64 gen,const std::string& dest,std::string_view hash,u
     }
     if(!reply(existing?"CHECKING\n":"READY\n"))return false;
     Sha256Context ctx{};sha256ContextCreate(&ctx);
-    auto buffer=std::make_unique<u8[]>(256*1024);
-    for(u64 offset=0;offset<size;){
-        size_t count=std::min<u64>(256*1024,size-offset);
-        if(existing){
-            u64 got{};if(R_FAILED(usb.Read(gen,dest,offset,buffer.get(),count,got))||got!=count)return false;
-        }else{
-            size_t filled=0;
-            while(filled<count){int got=read(buffer.get()+filled,count-filled);if(got<=0||size_t(got)>count-filled)return false;filled+=got;}
-            if(R_FAILED(usb.Write(gen,tmp,offset,buffer.get(),count)))return false;
+    constexpr size_t usb_block = 1024 * 1024, small_block = 256 * 1024;
+    size_t block = direct_file && size >= usb_block ? usb_block : small_block;
+    std::unique_ptr<u8[]> buffer(new(std::nothrow) u8[block]);
+    if (!buffer && block > small_block) { block = small_block; buffer.reset(new(std::nothrow) u8[block]); }
+    if (!buffer) return false;
+    auto write = [&](u64 offset, const void* data, size_t count) {
+        return R_SUCCEEDED(usb.Write(gen, tmp, offset, data, count));
+    };
+    UploadWriter writer(write);
+    Thread worker{};
+    bool started = false;
+    std::unique_ptr<u8[]> next;
+    if (direct_file && !existing && size > block && block == usb_block) {
+        next.reset(new(std::nothrow) u8[block]);
+        if (next && R_SUCCEEDED(threadCreate(&worker, [](void* arg) {
+            static_cast<decltype(writer)*>(arg)->Run();
+        }, &writer, nullptr, 64 * 1024, 0x31, -2))) {
+            started = R_SUCCEEDED(threadStart(&worker));
+            if (!started) threadClose(&worker);
         }
-        sha256ContextUpdate(&ctx,buffer.get(),count);offset+=count;
     }
+    // Keep the USB client, temporary file and both buffers alive until its last write completes.
+    ON_SCOPE_EXIT(if (started) { writer.Finish(); threadWaitForExit(&worker); threadClose(&worker); });
+    for (u64 offset=0; offset<size;) {
+        size_t count=std::min<u64>(block,size-offset);
+        if (existing) {
+            u64 got{};
+            if (R_FAILED(usb.Read(gen,dest,offset,buffer.get(),count,got)) || got!=count) return false;
+        } else {
+            size_t filled=0;
+            while (filled<count) {
+                int got=read(buffer.get()+filled,count-filled);
+                if (got<=0 || size_t(got)>count-filled) return false;
+                filled+=got;
+            }
+        }
+        sha256ContextUpdate(&ctx,buffer.get(),count);
+        if (!existing) {
+            if (started) {
+                if (!writer.Submit(offset,buffer.get(),count)) return false;
+                buffer.swap(next);
+            } else if (!write(offset,buffer.get(),count)) return false;
+        }
+        offset+=count;
+    }
+    if (started && !writer.Finish()) return false;
     std::array<u8,32> actual{};sha256ContextGetHash(&ctx,actual.data());
     if(Hex(actual.data(),actual.size())!=hash)return reply(existing?"CONFLICT\n":"HASH\n");
     if(!existing){
@@ -109,6 +145,6 @@ bool Transfer(std::string_view op,std::string_view path,u64 size,u64 gen,const w
     if(name.find('/')!=name.npos||!(name.ends_with(".nsp")||name.ends_with(".xci"))||
        !directplay::SafePath(dest)||!files::Canonical(dest))return false;
     Client usb;if(R_FAILED(usb.Check(gen))||!EnsureDirectory(usb,gen,"/Games")||!EnsureDirectory(usb,gen,folder))return false;
-    return Receive(usb,gen,dest,hash,size,read,send);
+    return Receive(usb,gen,dest,hash,size,read,send,true);
 }
 }

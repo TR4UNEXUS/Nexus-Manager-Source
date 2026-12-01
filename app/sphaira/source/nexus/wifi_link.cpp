@@ -25,6 +25,8 @@ extern "C" {
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <new>
 #include <mutex>
 #include <vector>
 
@@ -99,8 +101,31 @@ struct IdentityContext {
         std::scoped_lock lock(state);device_tag=Hex(digest,sizeof(digest));return true;
     }
 };
-int SendSocket(void* p,const unsigned char* data,size_t n){int r=bsdSend(*static_cast<int*>(p),data,n,0);return r>0?r:MBEDTLS_ERR_NET_SEND_FAILED;}
-int ReadSocket(void* p,unsigned char* data,size_t n){int r=bsdRecv(*static_cast<int*>(p),data,n,0);return r>=0?r:MBEDTLS_ERR_NET_RECV_FAILED;}
+struct SocketInput {
+    int fd;
+    static constexpr size_t Capacity=64*1024;
+    std::unique_ptr<unsigned char[]> buffer;
+    size_t next{}, end{};
+};
+int SendSocket(void* p,const unsigned char* data,size_t n){int r=bsdSend(static_cast<SocketInput*>(p)->fd,data,n,0);return r>0?r:MBEDTLS_ERR_NET_SEND_FAILED;}
+int ReadSocket(void* p,unsigned char* data,size_t n){
+    auto& input=*static_cast<SocketInput*>(p);
+    if (!n) return 0;
+    if (!input.buffer) {
+        int r=bsdRecv(input.fd,data,n,0);
+        return r>=0?r:MBEDTLS_ERR_NET_RECV_FAILED;
+    }
+    // A TLS record header and its payload can arrive in one BSD service call.
+    if (input.next==input.end) {
+        int r=bsdRecv(input.fd,input.buffer.get(),SocketInput::Capacity,0);
+        if (r<=0) return r==0?0:MBEDTLS_ERR_NET_RECV_FAILED;
+        input.next=0; input.end=static_cast<size_t>(r);
+    }
+    const size_t count=std::min(n,input.end-input.next);
+    std::memcpy(data,input.buffer.get()+input.next,count);
+    input.next+=count;
+    return static_cast<int>(count);
+}
 struct Tls {
     mbedtls_ssl_context ssl{};
     Tls(){mbedtls_ssl_init(&ssl);}~Tls(){mbedtls_ssl_free(&ssl);}
@@ -115,7 +140,7 @@ struct Tls {
     }
 };
 void Serve(int fd,IdentityContext& identity){
-    Tls t;if(mbedtls_ssl_setup(&t.ssl,&identity.config))return;mbedtls_ssl_set_bio(&t.ssl,&fd,SendSocket,ReadSocket,nullptr);
+    SocketInput transport{fd};Tls t;if(mbedtls_ssl_setup(&t.ssl,&identity.config))return;mbedtls_ssl_set_bio(&t.ssl,&transport,SendSocket,ReadSocket,nullptr);
     if(mbedtls_ssl_handshake(&t.ssl))return;std::string header;if(!t.Header(header))return;
     std::vector<std::string_view> parts;std::string_view rest=header;
     for(;;){auto tab=rest.find('\t');parts.push_back(rest.substr(0,tab));if(tab==rest.npos)break;rest.remove_prefix(tab+1);}
@@ -140,6 +165,8 @@ void Serve(int fd,IdentityContext& identity){
     if(!serving||!lifecycle::CanPoll()){t.Line("WAIT\n");return;}
     uint64_t size{};auto value=parts[3];auto end=std::from_chars(value.data(),value.data()+value.size(),size);
     if(end.ec!=std::errc{}||end.ptr!=value.data()+value.size()||size>(1ULL<<44)||parts[4].find('\0')!=parts[4].npos){t.Line("ERR\n");return;}
+    if (parts[0]=="DIRECTFILE" && size>=1024*1024)
+        transport.buffer.reset(new(std::nothrow) unsigned char[SocketInput::Capacity]);
     const auto read=[&](void* buf,size_t len)->int{return mbedtls_ssl_read(&t.ssl,static_cast<unsigned char*>(buf),len);};
     const auto send=[&](const void* buf,size_t len){return t.SendAll(buf,len);};
     if(!Transfer(parts[0]=="GAME" && parts[2]=="card1" ? std::string_view("GAMECARD") :

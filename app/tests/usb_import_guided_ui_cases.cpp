@@ -181,8 +181,8 @@ int main(){
     Case();Reset();nexus::hats::compatible=false;DisplayPcUsbImport();assert(App::option&&!App::progress&&Contains(App::option->message,"NX1"));nexus::hats::compatible=true;
     Case();Reset();nexus::pc_firmware_rc=Fault;DisplayPcUsbImport();App::Run();assert(App::option&&!scans&&!pc_applied);nexus::pc_firmware_rc=0;
     Case();Reset();
-    static_assert(nexus::hats::PcLibrarySequence(1)&&nexus::hats::PcLibrarySequence(2));
-    static_assert(!nexus::hats::PcLibrarySequence(0)&&!nexus::hats::PcLibrarySequence(3));
+    static_assert(nexus::hats::PcLibrarySequence(1)&&nexus::hats::PcLibrarySequence(2)&&nexus::hats::PcLibrarySequence(3));
+    static_assert(!nexus::hats::PcLibrarySequence(0)&&!nexus::hats::PcLibrarySequence(4));
     nexus::support::card_identity=R"({"product":"Nexus HATS","schema":1,"sequence":1,"version":"NX1","edition":"standard-hoc","atmosphere":"1.12.2","release_tag":"vNX1"})";
     scan_rc=nexus::registration::FirmwareUpdateRequired;
     DisplayUsbImport();App::Run();

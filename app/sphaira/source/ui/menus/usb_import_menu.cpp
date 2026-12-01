@@ -342,7 +342,7 @@ void DisplayUsbImport(){
 void DisplayPcUsbImport(u64 only_application){
     StopUsbLibraryStartupCheck();
     if(App::IsApplet()||!::nexus::hats::SupportsPcLibrary()){
-        App::Push<ui::OptionBox>("Open Nexus Manager from HOME on Nexus HATS NX1 or NX2 to import games from your PC."_nx,"Back"_nx,[](auto){});return;
+        App::Push<ui::OptionBox>("Open Nexus Manager from HOME on Nexus HATS NX1, NX2 or NX3 to import games from your PC."_nx,"Back"_nx,[](auto){});return;
     }
     auto receipts=std::make_shared<std::vector<PcRemoval>>();
     auto direct=std::make_shared<std::vector<PcDirectPlay>>();

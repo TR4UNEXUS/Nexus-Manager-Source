@@ -887,7 +887,7 @@ static bool ShowManagerChanges(bool automatic){
         if(std::string_view(seen)==nexus::updates::Version)return false;
     }
     const auto text=std::string("What’s new in Nexus Manager "_nx)+nexus::updates::Version+"\n\n"+
-        "• Fixed an error that stopped some trimmed XCI games from opening for install or Direct Play."_nx;
+        "• Direct Play can now receive the next part of a game over Wi-Fi while saving the previous part to USB."_nx;
     PushIdleNotice(text,"Close"_nx,[](auto){ini_puts("updates","seen",nexus::updates::Version,settings);});
     return true;
 }

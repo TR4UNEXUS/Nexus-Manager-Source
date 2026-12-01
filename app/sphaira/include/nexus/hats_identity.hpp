@@ -26,7 +26,7 @@ inline unsigned EditionCode(std::string_view edition) {
     return 0;
 }
 inline constexpr bool PcLibrarySequence(unsigned sequence) {
-    return sequence == 1 || sequence == 2;
+    return sequence >= 1 && sequence <= 3;
 }
 inline bool ReadIdentity(std::string_view json,Identity& out) {
     out={};if(json.empty()||json.size()>4096)return false;

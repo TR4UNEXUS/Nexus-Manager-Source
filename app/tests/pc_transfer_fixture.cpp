@@ -1,4 +1,5 @@
 #include "nexus/transfer_policy.hpp"
+#include "nexus/direct_upload_writer.hpp"
 #include "nexus/nx_Policy.hpp"
 #include "nexus/transfer_activity.hpp"
 #include "nexus/ftp_stream.hpp"
@@ -13,7 +14,9 @@
 #include <dirent.h>
 #include <fstream>
 template<class Fn> struct FinalAction {Fn fn;~FinalAction(){fn();}};
-#define ON_SCOPE_EXIT(body) FinalAction cleanup{[&](){body;}}
+#define JOIN_(a,b) a##b
+#define JOIN(a,b) JOIN_(a,b)
+#define ON_SCOPE_EXIT(body) FinalAction JOIN(cleanup,__LINE__){[&](){body;}}
 #include <future>
 #include <algorithm>
 #include <atomic>
@@ -32,6 +35,18 @@ template<class Fn> struct FinalAction {Fn fn;~FinalAction(){fn();}};
 #include <vector>
 #include <thread>
 using u8=uint8_t;using u32=uint32_t;using u64=uint64_t;using s64=int64_t;using Result=u32;
+struct Thread { std::thread native; void (*run)(void*){}; void* argument{}; };
+bool fail_worker_start{};
+Result threadCreate(Thread* t, void (*run)(void*), void* arg, void*, size_t, int, int) {
+    t->run=run; t->argument=arg; return 0;
+}
+Result threadStart(Thread* t) {
+    if (fail_worker_start) return 1;
+    t->native=std::thread(t->run,t->argument);
+    return 0;
+}
+void threadWaitForExit(Thread* t) { t->native.join(); }
+void threadClose(Thread*) {}
 struct Sha256Context {std::vector<u8> bytes;};
 void sha256ContextCreate(Sha256Context* c){c->bytes.clear();}
 void sha256ContextUpdate(Sha256Context* c,const void* p,size_t n){auto data=static_cast<const u8*>(p);c->bytes.insert(c->bytes.end(),data,data+n);}
@@ -76,11 +91,12 @@ namespace fake {
 constexpr Result MissingSd=MAKERESULT(2,1),MissingUsb=MAKERESULT(140,205),Io=99,Changed=98;
 struct Disk {std::map<std::string,std::vector<u8>> files;std::set<std::string> dirs{"/","/switch","/switch/nexusmanager","/switch/nexusmanager/transfers","/switch/nexusmanager/transfers/install"};size_t reads{},writes{},renames{},flushes{},creates{};};
 inline Disk sd,usb;inline u64 generation=42;inline bool fail_delete{},fail_write{},fail_rename{},fail_flush{},mounted=true,can_poll=true;
+std::function<void()> first_usb_write;
 inline int ncm_refs{},ncm_opens{},ncm_closes{};inline Result ncm_error{},firmware_error{},mutation_error{},query_error{};
 inline std::map<std::string,Result> log;
 Result Type(Disk& d,const std::string& p,FsDirEntryType* t,Result missing){if(d.dirs.contains(p)){*t=FsDirEntryType_Dir;return 0;}if(d.files.contains(p)){*t=FsDirEntryType_File;return 0;}return missing;}
-Result Create(Disk& d,const std::string& p,s64 n,bool replace=false){if((d.files.contains(p)&&!replace)||d.dirs.contains(p))return Io;assert(n>=0&&n<10000);d.files[p]=std::vector<u8>(n);++d.creates;return 0;}
-Result Write(Disk& d,const std::string& p,s64 off,const void* b,u64 n){if(fail_write)return Io;auto it=d.files.find(p);if(it==d.files.end())return Io;assert(off>=0&&off+n<10000);auto& v=it->second;v.resize(std::max<u64>(v.size(),off+n));memcpy(v.data()+off,b,n);++d.writes;return 0;}
+Result Create(Disk& d,const std::string& p,s64 n,bool replace=false){if((d.files.contains(p)&&!replace)||d.dirs.contains(p))return Io;assert(n>=0&&n<8*1024*1024);d.files[p]=std::vector<u8>(n);++d.creates;return 0;}
+Result Write(Disk& d,const std::string& p,s64 off,const void* b,u64 n){if(fail_write)return Io;if(&d==&usb && off==0 && first_usb_write)first_usb_write();auto it=d.files.find(p);if(it==d.files.end())return Io;assert(off>=0&&off+n<8*1024*1024);auto& v=it->second;v.resize(std::max<u64>(v.size(),off+n));memcpy(v.data()+off,b,n);++d.writes;return 0;}
 Result Read(Disk& d,const std::string& p,s64 off,void* b,u64 n,u64* got){auto it=d.files.find(p);if(it==d.files.end())return Io;assert(off>=0&&u64(off)<=it->second.size());*got=std::min<u64>(n,it->second.size()-off);if(*got)memcpy(b,it->second.data()+off,*got);++d.reads;return 0;}
 Result Rename(Disk& d,const std::string& a,const std::string& b){if(fail_rename||!d.files.contains(a)||d.files.contains(b))return Io;d.files[b]=std::move(d.files[a]);d.files.erase(a);++d.renames;return 0;}
 std::vector<FsDirectoryEntry> Entries(Disk& d,const std::string& p){std::vector<FsDirectoryEntry> out;for(const auto& [name,data]:d.files)if(name.starts_with(p+"/")&&name.find('/',p.size()+1)==name.npos){FsDirectoryEntry e{};snprintf(e.name,sizeof(e.name),"%s",name.substr(p.size()+1).c_str());e.file_size=data.size();e.type=FsDirEntryType_File;out.push_back(e);}return out;}
@@ -374,9 +390,10 @@ static void DirectPlayUploads(){
     const std::string dest="/Games/Example [0100123400000000]/"+item;
     u8 digest[32];SHA256(reinterpret_cast<const u8*>(bytes.data()),bytes.size(),digest);
     const auto path=folder+nexus::directupload::Hex(digest,32)+"/"+item;
+    std::function<void(size_t)> onRead;
     auto call=[&](std::string op,std::string name,u64 size,std::string payload){
         size_t pos{};std::string reply;
-        bool ok=PairedTransfer(op,name,size,[&](void* b,size_t n){n=std::min(n,payload.size()-pos);memcpy(b,payload.data()+pos,n);pos+=n;return int(n);},
+        bool ok=PairedTransfer(op,name,size,[&](void* b,size_t n){if(onRead)onRead(pos);n=std::min(n,payload.size()-pos);memcpy(b,payload.data()+pos,n);pos+=n;return int(n);},
             [&](const void* b,size_t n){reply.append(static_cast<const char*>(b),n);return true;});
         return ok?reply:"ERR";
     };
@@ -384,6 +401,34 @@ static void DirectPlayUploads(){
     assert(call("DIRECTFILE",path,4,"FAIL")=="READY\nHASH\n" && fake::usb.files.empty());
     assert(call("DIRECTFILE",path,4,"GAME")=="READY\nOK\n" && fake::usb.files.size()==1);
     assert(call("DIRECTFILE",path,4,"")=="CHECKING\nOK\n");
+    // Multiple full write buffers and a short tail exercise handoff and cancellation.
+    constexpr size_t block=1024*1024;
+    std::string large(3*block+37,'A');
+    for(size_t i=0;i<large.size();++i)large[i]=char((i/block+i%251)%113);
+    u8 hash[32]; SHA256(reinterpret_cast<const u8*>(large.data()),large.size(),hash);
+    auto largePath=folder+nexus::directupload::Hex(hash,32)+"/"+item;
+    fake::usb.files.erase(dest);
+    auto writes=fake::usb.writes;
+    // A serial implementation would stall at the first write and fail this test.
+    std::promise<void> secondRead;auto reading=secondRead.get_future();
+    fake::first_usb_write=[&]{assert(reading.wait_for(std::chrono::seconds(3))==std::future_status::ready);};
+    onRead=[&](size_t offset){if(offset==block)secondRead.set_value();};
+    assert(call("DIRECTFILE",largePath,large.size(),large)=="READY\nOK\n");
+    onRead={};fake::first_usb_write={};
+    assert(fake::usb.writes-writes==4 && fake::usb.files.at(dest)==std::vector<u8>(large.begin(),large.end()));
+    assert(call("DIRECTFILE",largePath,large.size(),"")=="CHECKING\nOK\n" && fake::usb.writes-writes==4);
+    fake::usb.files.erase(dest);
+    assert(call("DIRECTFILE",largePath,large.size(),large.substr(0,block+17))=="ERR" && fake::usb.files.empty());
+    auto wrong=large;wrong.back()^=1;
+    assert(call("DIRECTFILE",largePath,large.size(),wrong)=="READY\nHASH\n" && fake::usb.files.empty());
+    fake::fail_write=true;
+    assert(call("DIRECTFILE",largePath,large.size(),large)=="ERR" && fake::usb.files.empty());
+    fake::fail_write=false;fail_worker_start=true;
+    assert(call("DIRECTFILE",largePath,large.size(),large)=="READY\nOK\n");
+    assert(fake::usb.files.at(dest)==std::vector<u8>(large.begin(),large.end()));
+    fail_worker_start=false;
+    fake::usb.files.erase(dest);
+    assert(call("DIRECTFILE",path,4,"GAME")=="READY\nOK\n");
     const std::string title="0100123400000000",bundle(32,'a');
     const auto fileHash=nexus::directupload::Hex(digest,32);
     const auto mod=title+"/"+bundle+"/";
@@ -420,7 +465,41 @@ static void DirectPlayUploads(){
     assert(call("GAME","demo.nsz",4,"GAME")=="USB-CHANGED\n");
     std::cout<<"Direct uploads passed for committed, interrupted, conflicting and retried transfers, HOME receipts and unavailable media\n";
 }
-int main(){LargePairedInstall();DirectPlayUploads();PairedInstallAndReview();PairedGameRemoval();CleanupTests();
+namespace socket_fixture {
+constexpr int MBEDTLS_ERR_NET_RECV_FAILED=-10,MBEDTLS_ERR_NET_SEND_FAILED=-11;
+std::vector<unsigned char> wire;
+size_t consumed{},calls{};int at_end{};
+int bsdRecv(int,unsigned char* out,size_t n,int){
+    ++calls;n=std::min({n,size_t(7919),wire.size()-consumed});if(!n)return at_end;
+    std::memcpy(out,wire.data()+consumed,n);consumed+=n;return int(n);
+}
+int bsdSend(int,const unsigned char*,size_t n,int){return int(n);}
+// SOCKET_INPUT_PRODUCTION
+void Test(){
+    wire.resize(131113);
+    for(size_t i=0;i<wire.size();++i)wire[i]=static_cast<unsigned char>(i%251);
+    size_t direct_calls{};
+    for(bool buffered:{false,true}){
+        consumed=calls=0;at_end=0;
+        SocketInput socket{0,nullptr,0,0};
+        if(buffered)socket.buffer=std::make_unique<unsigned char[]>(SocketInput::Capacity);
+        std::vector<unsigned char> output(wire.size());size_t used=0;
+        assert(ReadSocket(&socket,output.data(),0)==0 && !calls);
+        while(used<output.size()){
+            for(size_t request:{size_t(5),size_t(1024)}){
+                if(used==output.size())break;
+                int n=ReadSocket(&socket,output.data()+used,std::min(request,output.size()-used));
+                assert(n>0 && size_t(n)<=request);used+=n;
+            }
+        }
+        assert(output==wire);
+        assert(ReadSocket(&socket,output.data(),1)==0);
+        at_end=-1;assert(ReadSocket(&socket,output.data(),1)==MBEDTLS_ERR_NET_RECV_FAILED);
+        if(buffered)assert(calls<direct_calls);else direct_calls=calls;
+    }
+}
+}
+int main(){socket_fixture::Test();LargePairedInstall();DirectPlayUploads();PairedInstallAndReview();PairedGameRemoval();CleanupTests();
  Reset();areas.push_back(std::make_shared<Area>(Use::PortsSd,0));
  std::string replies;auto send=[&](const void* b,size_t n){replies.append(static_cast<const char*>(b),n);return true;};
  auto read=[](void* b,size_t n){memset(b,0x41,n);return int(n);};
