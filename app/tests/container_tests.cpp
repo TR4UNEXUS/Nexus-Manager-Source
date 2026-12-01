@@ -164,6 +164,31 @@ int main() {
         Memory short_file(full_sector); short_file.forward_only = stream;
         assert(Xci(&short_file, full_sector.size(), true).GetCollections(entries) == Result_XciInvalidHeader);
     }
+    for (bool stream : {false, true}) {
+        // One physical member ends exactly at the last sector specified in HEAD.
+        auto member_header=Hfs({{"game.nca",{}}});
+        auto secure=Hfs({{"game.nca",Bytes(512-member_header.size(),0x42)}});
+        auto root=Hfs({{"secure",secure}});
+        const auto root_size=root.size()-secure.size();
+        root.insert(root.begin()+root_size,512-root_size,0);
+        Put(root,8,Get<u32>(root,8)+u32(512-root_size));
+        Put(root,24,u64(secure.size()+512));
+        auto image=Cartridge(root);
+        std::memcpy(image.data()+0x100,"HEAD",4);
+        Put(image,0x118,u64(image.size()/512-1)); Put(image,0x130,u64(0xf000)); Put(image,0x138,u64(512));
+        auto parse=[&](const Bytes& data){
+            Memory m(data);m.forward_only=stream;Collections entries;
+            return Xci(&m,data.size()).GetCollections(entries);
+        };
+        assert(parse(image)==0);
+        auto prefixed=Bytes(0x1000,0);prefixed.insert(prefixed.end(),image.begin(),image.end());
+        assert(parse(prefixed)==0);
+        auto invalid=image;Put(invalid,0x118,u64(image.size()/512));
+        assert(parse(invalid)==Result_XciInvalidHeader);
+        invalid=image;Put(invalid,0xf200+24,u64(secure.size()-member_header.size()+1));
+        assert(parse(invalid)==Result_XciInvalidHeader);
+        image.pop_back();assert(parse(image)==Result_XciInvalidHeader);
+    }
     { // GetRoot still supports callers needing all partitions.
         Memory m(Cartridge(Hfs({{"secure",Secure()},{"update",Hfs({})}})));
         Xci p(&m,m.bytes.size());Xci::Root out{};

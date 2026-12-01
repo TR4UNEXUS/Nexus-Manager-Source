@@ -63,9 +63,10 @@ struct Xci final : Base {
     Result GetRoot(Root& out);
 
 private:
+    enum class OuterPadding { None, RebuiltXcz, TrimmedXci };
     bool m_rebuilt_xcz;
     Result ReadRootHeader(Root& out);
-    Result Hfs0GetPartition(source::Base* source, s64 off, Hfs0& out, s64 container_size = -1, bool xcz_root = false);
+    Result Hfs0GetPartition(source::Base* source, s64 off, Hfs0& out, s64 container_size = -1, OuterPadding padding = OuterPadding::None);
     Result ReadPartitionFromHfs0(source::Base* source, const Hfs0& root, u32 index, Partition& out);
 };
 

@@ -52,6 +52,7 @@ Result Xci::ReadRootHeader(Root& out) {
     // Cartridge capacity is not a minimum file size: trimmed padding is valid.
     s64 offset = HFS0_ROOT_HEADER_OFFSET;
     bool declared = false;
+    auto outer_padding = OuterPadding::None;
     u64 declared_header_size{};
     for (const u64 prefix : {0ULL, 0x1000ULL}) {
         u8 header[0x40]{};
@@ -72,6 +73,13 @@ Result Xci::ReadRootHeader(Root& out) {
         offset = absolute;
         declared = true;
         declared_header_size = header_size;
+        if (!m_rebuilt_xcz && m_source_size > s64(prefix)) {
+            u64 last_sector{};
+            std::memcpy(&last_sector, header+0x18, sizeof(last_sector));
+            const u64 card_bytes = u64(m_source_size) - prefix;
+            if (card_bytes % 0x200 == 0 && last_sector == card_bytes / 0x200 - 1)
+                outer_padding = OuterPadding::TrimmedXci;
+        }
         break;
     }
     if (m_rebuilt_xcz) {
@@ -83,7 +91,7 @@ Result Xci::ReadRootHeader(Root& out) {
             const auto at=candidates[i];
             if(std::find(candidates.begin(),candidates.begin()+i,at)!=candidates.begin()+i)continue;
             if(m_source_size>=0 && at>m_source_size-s64(sizeof(Hfs0Header)))continue;
-            auto rc=Hfs0GetPartition(m_source,at,out.hfs0,m_source_size<0?-1:m_source_size-at,true);
+            auto rc=Hfs0GetPartition(m_source,at,out.hfs0,m_source_size<0?-1:m_source_size-at,OuterPadding::RebuiltXcz);
             if(rc==Result_XciBadMagic)continue;
             R_TRY(rc);
             out.hfs0_offset=at;
@@ -93,7 +101,7 @@ Result Xci::ReadRootHeader(Root& out) {
     }
     const auto read = [&]() -> Result {
         R_UNLESS(m_source_size < 0 || offset <= m_source_size, Result_XciInvalidHeader);
-        return Hfs0GetPartition(m_source, offset, out.hfs0, m_source_size < 0 ? -1 : m_source_size-offset);
+        return Hfs0GetPartition(m_source, offset, out.hfs0, m_source_size < 0 ? -1 : m_source_size-offset, outer_padding);
     };
     auto rc = read();
     if (!declared && rc == Result_XciBadMagic) {
@@ -140,7 +148,7 @@ Result Xci::GetCollections(Collections& out) {
     R_SUCCEED();
 }
 
-Result Xci::Hfs0GetPartition(source::Base* source, s64 off, Hfs0& out, s64 container_size, bool xcz_root) {
+Result Xci::Hfs0GetPartition(source::Base* source, s64 off, Hfs0& out, s64 container_size, OuterPadding padding) {
     out = {};
     R_UNLESS(off >= 0, Result_XciInvalidHeader);
     u64 limit{};
@@ -168,13 +176,13 @@ Result Xci::Hfs0GetPartition(source::Base* source, s64 off, Hfs0& out, s64 conta
         u64 begin{}, end{};
         R_UNLESS(Add(data_off, file.data_offset, begin) && Add(begin, file.data_size, end) &&
             end <= static_cast<u64>(INT64_MAX), Result_XciInvalidHeader);
-        // The XCZ writer advances to the next sector even when already aligned.
-        // Nested game members still have to fit in the actual bytes on disk.
-        if (xcz_root && container_size>=0 && begin<=limit && end>limit &&
-            !(file.data_size%0x200) && end-limit<=0x200) {
+        if (container_size>=0 && end>limit) {
+            // Clamp only the outer partition. Its children must still fit in the image.
+            const u64 excess=end-limit;
+            const bool omitted_padding = (padding==OuterPadding::RebuiltXcz && excess<=0x200) ||
+                (padding==OuterPadding::TrimmedXci && excess==0x200 && std::strcmp(name,"secure")==0);
+            R_UNLESS(begin<=limit && !(file.data_size%0x200) && omitted_padding, Result_XciInvalidHeader);
             file.data_size=limit-begin;
-        } else {
-            R_UNLESS(container_size < 0 || end <= limit, Result_XciInvalidHeader);
         }
         out.string_table.emplace_back(name);
     }
