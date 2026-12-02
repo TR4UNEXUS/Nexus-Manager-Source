@@ -1,4 +1,5 @@
 #include "nexus/direct_upload.hpp"
+#include "nexus/paired_activity.hpp"
 #include "nexus/direct_upload_writer.hpp"
 #include "nexus/shared_library_format.hpp"
 #include "nexus/library_exchange.hpp"
@@ -76,6 +77,7 @@ bool Receive(Client& usb,u64 gen,const std::string& dest,std::string_view hash,u
             }
         }
         sha256ContextUpdate(&ctx,buffer.get(),count);
+        if (existing) wifi::activity::Current().Advance(count);
         if (!existing) {
             if (started) {
                 if (!writer.Submit(offset,buffer.get(),count)) return false;

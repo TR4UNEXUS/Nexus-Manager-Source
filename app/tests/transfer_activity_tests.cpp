@@ -1,10 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/transfer_activity.hpp"
+#include "nexus/paired_activity.hpp"
 #include <cassert>
 #include <iostream>
 #include <thread>
 using namespace nexus::transfer::activity;
 int main(){
+    namespace paired=nexus::wifi::activity;
+    paired::Queue queue;
+    std::string_view argument="queue1/2/50/card1";
+    assert(paired::ParseQueue(argument,queue) && queue.Label()=="2/50" && argument=="card1");
+    for(std::string_view bad:{"queue1/0/1/-","queue1/51/50/-","queue1/1//-","queue1/1/999999999999999/-"}){
+        assert(!paired::ParseQueue(bad,queue));
+    }
+    assert(paired::DisplayName("DIRECTFILE","0123456789ABCDEF/Cafe [0123456789ABCDEF]/digest/game.xci")=="Cafe");
+    assert(paired::DisplayName("FILEPUT","USB|4|hash|/switch/folder/item.nro")=="item.nro");
+    paired::Monitor monitor;
+    monitor.Begin("Example","Direct Play",queue,2048);
+    monitor.Start(paired::Phase::Receiving,0);monitor.Advance(1024);
+    auto file=monitor.Read(500'000'000);
+    assert(file.bytes==1024 && file.rate.bytes_per_second==2048 && file.queue.Label()=="2/50");
+    assert(monitor.Read(1'000'000'000).rate.bytes_per_second==0);
+    monitor.Advance(1024);assert(monitor.Read().phase==paired::Phase::Finishing);
+    monitor.End(false);assert(monitor.Read().phase==paired::Phase::Interrupted);
+    monitor.Begin("Existing","Direct Play",{},64);monitor.Start(paired::Phase::Checking,0);
+    monitor.Advance(64);monitor.End(true);assert(monitor.Read().phase==paired::Phase::Complete);
+    monitor.Begin("Empty save","Save backup",{},0);monitor.StartSending(0,0);
+    monitor.End(true);assert(monitor.Read().phase==paired::Phase::Complete);
+    monitor.Reset();assert(monitor.Read().phase==paired::Phase::Idle);
     Journal journal;journal.Start("FTP",0);
     const auto id=journal.Open("/private/folder/Game.nsp","USB",-1,0);
     journal.Bytes(id,1048576,-1);

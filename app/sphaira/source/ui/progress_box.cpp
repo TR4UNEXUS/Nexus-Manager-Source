@@ -1,7 +1,7 @@
 #include "nexus/localize.hpp"
 #include "nexus/routing_backup.hpp"
 #include "ui/progress_box.hpp"
-#include "ui/transfer_activity.hpp"
+#include "ui/paired_activity.hpp"
 #include "ui/option_box.hpp"
 #include "ui/nvg_util.hpp"
 #include "ui/nexus_dialog.hpp"
@@ -242,16 +242,21 @@ auto ProgressBox::Draw(NVGcontext* vg, Theme* theme) -> void {
     }
 
     gfx::dimBackground(vg);
+    const auto paired=m_transfer_log?nexus::wifi::activity::Current().Read():nexus::wifi::activity::File{};
     if(m_transfer_log&&m_show_details){
         nexusdialog::Panel(vg,{24,80,1232,624});
         const transferui::InstallView view{true,transfer,progress_note,offset,size,overall||detailed,ShouldExit(),
             m_safety.Slow(armGetSystemTick(),armNsToTicks(15ULL*1000*1000*1000))};
-        transferui::Draw(vg,{42,106,1196,533},nexus::transfer::activity::Get().Read(),m_activity_cursor,view);
+        if(paired.operation=="Game install" && paired.phase==nexus::wifi::activity::Phase::Receiving)
+            transferui::DrawPaired(vg,{42,106,1196,533},paired);
+        else transferui::Draw(vg,{42,106,1196,533},nexus::transfer::activity::Get().Read(),m_activity_cursor,view);
         for(auto& button:GetFooterButtons())button.Draw(vg,theme);
         return;
     }
     nexusdialog::Panel(vg,m_pos);
-    nexusdialog::Brand(vg,GetX()+32,GetY()+22,"/  TRANSFER"_nx);
+    const auto heading=std::string("/  TRANSFER"_nx)+(paired.operation=="Game install" && paired.queue.count
+        ? "    |    "+std::string("File"_nx)+" "+paired.queue.Label() : "");
+    nexusdialog::Brand(vg,GetX()+32,GetY()+22,heading.c_str());
 
     if(!image&&action.find("Install"_nx)!=std::string::npos)image=App::GetDefaultImage();
     const auto layout=nexus::progressui::Make({GetX(),GetY(),GetW(),GetH()},image!=0,network.active);

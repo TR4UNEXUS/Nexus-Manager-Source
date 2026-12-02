@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/manager_tools.hpp"
 #include "nexus/manager_backup.hpp"
+#include "nexus/title_catalogue.hpp"
 #include "utils/utils.hpp"
 #include "title_info.hpp"
+#include "image.hpp"
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -11,6 +13,8 @@
 #include <set>
 #include <map>
 #include <charconv>
+#include <ctime>
+#include <sys/stat.h>
 #include "nexus/transfer_policy.hpp"
 #include "nexus/transfer.hpp"
 #include "nexus/lifecycle.hpp"
@@ -44,22 +48,27 @@ bool SameSave(const FsSaveDataExtraData& extra,const FsSaveDataInfo& info){
         a.save_data_rank==b.save_data_rank && a.save_data_index==b.save_data_index;
 }
 struct Planned {std::string path;u64 size{};bool dir{};auto operator<=>(const Planned&) const=default;};
-Result Tree(ui::ProgressBox* p,fs::Fs& source,const std::string& root,std::vector<Planned>& entries,u64& total){
+Result Tree(ui::ProgressBox* p,fs::Fs& source,const std::string& root,std::vector<Planned>& entries,u64& total,bool listing=false){
     // Iterative traversal: do not multiply a 12-KiB directory buffer by depth
     // on the protected worker's 128-KiB stack. At most one directory is open.
     std::vector<std::pair<std::string,unsigned>> pending{{root,0}};
     auto batch=std::make_unique<std::array<FsDirectoryEntry,16>>();
     for(size_t at=0;at<pending.size();++at){
         const auto [folder,depth]=pending[at];
-        R_TRY(p->ShouldExitResult());R_UNLESS(depth<64,Invalid);
+        R_TRY(p->ShouldExitResult());R_UNLESS(listing || depth<64,Invalid);
         fs::Dir dir;R_TRY(source.OpenDirectory(folder,FsDirOpenMode_ReadDirs|FsDirOpenMode_ReadFiles,&dir));
         for(;;){
             s64 count{};R_TRY(p->ShouldExitResult());R_TRY(dir.Read(&count,batch->size(),batch->data()));
             R_UNLESS(count>=0 && size_t(count)<=batch->size(),Invalid);if(!count)break;
             for(s64 i=0;i<count;++i){
-                const auto& e=(*batch)[i];R_UNLESS(memchr(e.name,0,sizeof(e.name)) && e.file_size>=0,Invalid);
+                const auto& e=(*batch)[i];
+                R_UNLESS(memchr(e.name,0,sizeof(e.name)) && (e.file_size>=0 || (listing && e.type==FsDirEntryType_Dir)),Invalid);
                 const auto child=folder=="/"?folder+e.name:folder+"/"+e.name;
-                R_UNLESS(nexus::manager::SafeRelative(child.substr(1)) && entries.size()<MaxEntries,Invalid);
+                R_UNLESS(entries.size()<MaxEntries,Invalid);
+                if(listing){
+                    std::string_view leaf(e.name);
+                    R_UNLESS(!leaf.empty() && leaf!="." && leaf!=".." && leaf.find('/')==leaf.npos && child.size()<sizeof(fs::FsPath::s),Invalid);
+                }else R_UNLESS(nexus::manager::SafeRelative(child.substr(1)),Invalid);
                 R_UNLESS(e.type==FsDirEntryType_Dir || e.type==FsDirEntryType_File,Invalid);
                 const bool is_dir=e.type==FsDirEntryType_Dir;
                 const u64 size=is_dir?0:static_cast<u64>(e.file_size);
@@ -90,12 +99,29 @@ Result WriteNew(fs::Fs& fs,const std::string& path,const std::string& text){
 }
 }
 std::string Display(std::string text){for(auto& c:text)if(static_cast<unsigned char>(c)<32 || c==127)c='?';return text;}
+std::string SaveBackupLabel(const std::string& folder) {
+    struct stat st{};
+    std::tm date{};
+    char buf[40]{};
+    if(stat(("sdmc:"+folder+"/backup.txt").c_str(),&st)==0 && st.st_mtime>0 &&
+       localtime_r(&st.st_mtime,&date) && std::strftime(buf,sizeof(buf),"%Y-%m-%d %H:%M:%S",&date))
+        return buf;
+    return folder.substr(folder.find_last_of('/')+1);
+}
 std::string SaveDetails(const Save& s){
-    return Display(s.name)+"\n\nApplication: "+Id(s.info.application_id)+"\nSave: "+Id(s.info.save_data_id)+
+    return Display(s.name)+"\n"+s.profile+"\n\nApplication: "+Id(s.info.application_id)+"\nSave: "+Id(s.info.save_data_id)+
         "\nType: "_nx+(s.info.save_data_type==FsSaveDataType_Account?"User save"_nx:"Device save"_nx)+
         "\nUser: "+Id(s.info.uid.uid[1])+Id(s.info.uid.uid[0])+"\nAllocated size: "_nx+utils::formatSizeStorage(s.info.size);
 }
-Result ListSaves(ui::ProgressBox* p,std::vector<Save>& result){
+std::string SaveKey(const Save& s){
+    const auto& i=s.info;
+    return Id(i.application_id)+"-"+Id(i.save_data_id)+"-"+Id(i.uid.uid[1])+Id(i.uid.uid[0])+"-"+std::to_string(i.save_data_type)+"-"+std::to_string(i.save_data_index);
+}
+Result ListSaves(ui::ProgressBox* p,std::vector<Save>& result,bool artwork){
+    std::map<u64,std::pair<std::string,std::shared_ptr<std::vector<u8>>>> titles;
+    std::map<std::string,std::string> profiles;
+    bool accounts=R_SUCCEEDED(accountInitialize(AccountServiceType_Application));
+    ON_SCOPE_EXIT(if(accounts)accountExit(););
     result.clear();FsSaveDataInfoReader reader{};R_TRY(fsOpenSaveDataInfoReader(&reader,FsSaveDataSpaceId_User));
     struct Guard{FsSaveDataInfoReader* p;~Guard(){fsSaveDataInfoReaderClose(p);}} guard{&reader};
     std::array<FsSaveDataInfo,16> batch{};s64 count{};size_t examined{};
@@ -103,12 +129,59 @@ Result ListSaves(ui::ProgressBox* p,std::vector<Save>& result){
         R_TRY(p->ShouldExitResult());R_TRY(fsSaveDataInfoReaderRead(&reader,batch.data(),batch.size(),&count));
         R_UNLESS(count>=0 && size_t(count)<=batch.size() && examined+count<=MaxEntries,Invalid);if(!count)break;examined+=count;
         for(s64 i=0;i<count;++i)if(Supported(batch[i])){
-            auto name=title::GetCachedTitleName(batch[i].application_id);
-            if(name.empty())name="Game "_nx+Id(batch[i].application_id);
-            result.push_back({batch[i],Display(name)});
+            const auto& data=batch[i];
+            auto [title_it,first]=titles.try_emplace(data.application_id);
+            auto& [name,icon]=title_it->second;
+            if(first){
+                std::vector<u8> raw;
+                name=title::GetCachedTitleName(data.application_id,artwork?&raw:nullptr);
+                if(name.empty()){
+                    u8 type{};
+                    name=nexus::titles::TicketGameName(data.application_id,type);
+                }
+                if(name.empty())name="Game "_nx+Id(data.application_id);
+                if(!raw.empty()){
+                    auto full=ImageLoadIcon(raw);
+                    if(!full.data.empty()){
+                        auto small=ImageResize(full.data,full.w,full.h,48,48);
+                        if(!small.data.empty())icon=std::make_shared<std::vector<u8>>(ImageConvertToJpg(small.data,48,48).data);
+                    }
+                }
+            }
+            std::string profile="All users"_nx;
+            if(data.save_data_type==FsSaveDataType_Account){
+                auto uid=Id(data.uid.uid[1])+Id(data.uid.uid[0]);
+                auto [user,fresh]=profiles.try_emplace(uid,"User "+uid.substr(uid.size()-8));
+                AccountProfile handle{};
+                if(fresh && accounts && R_SUCCEEDED(accountGetProfile(&handle,data.uid))){
+                    AccountProfileBase info{};AccountUserData userdata{};
+                    if(R_SUCCEEDED(accountProfileGet(&handle,&userdata,&info)) && info.nickname[0])
+                        user->second=Display(std::string(info.nickname,strnlen(info.nickname,sizeof(info.nickname))));
+                    accountProfileClose(&handle);
+                }
+                profile=user->second;
+            }
+            result.push_back({data,Display(name),profile,icon});
         }
     }
     std::sort(result.begin(),result.end(),[](const Save& a,const Save& b){return a.name==b.name?a.info.save_data_id<b.info.save_data_id:a.name<b.name;});
+    return 0;
+}
+Result InspectSave(ui::ProgressBox* p,const Save& save,SaveContents& out){
+    out={};
+    R_UNLESS(Supported(save.info),Invalid);
+    FsFileSystem raw{};
+    const auto attr=Attribute(save.info);
+    R_TRY(fsOpenReadOnlySaveDataFileSystem(&raw,FsSaveDataSpaceId_User,&attr));
+    fs::FsNative source(&raw,true,false);
+    std::vector<Planned> entries;
+    SaveContents result;
+    R_TRY(Tree(p,source,"/",entries,result.used,true));
+    for(auto& entry:entries)if(!entry.dir)result.files.push_back({std::move(entry.path),entry.size});
+    std::sort(result.files.begin(),result.files.end(),[](const auto& a,const auto& b){
+        return a.size!=b.size?a.size>b.size:a.path<b.path;
+    });
+    out=std::move(result);
     return 0;
 }
 Result BackupSave(ui::ProgressBox* p,const Save& save,std::string& detail,std::string* completed_path){
@@ -159,7 +232,7 @@ Result BackupSave(ui::ProgressBox* p,const Save& save,std::string& detail,std::s
     const auto manifest="NEXUS-SAVE-BACKUP 2\napplication="+Id(save.info.application_id)+"\nsave="+Id(save.info.save_data_id)+
         "\nuser="+Id(save.info.uid.uid[1])+Id(save.info.uid.uid[0])+"\ntype="+std::to_string(save.info.save_data_type)+
         "\nindex="+std::to_string(save.info.save_data_index)+"\ncommit="+Id(before.commit_id)+"\nbytes="+std::to_string(total)+
-        "\nentries="+std::to_string(plan.size())+"\nverified=sha256-copy-readback\nformat=plain-files-in-data; NOT DBI format\n"_nx+checksums;
+        "\nentries="+std::to_string(plan.size())+"\nverified=sha256-copy-readback\nformat=plain-files-in-data; NOT DBI format\n"+checksums;
     R_TRY(WriteNew(dest,stage+"/backup.txt",manifest));R_TRY(dest.Commit());R_TRY(p->ShouldExitResult());
     // The final name is the completion marker; partial folders never become valid
     // because of size alone. Rename does not replace an existing destination.
@@ -218,21 +291,21 @@ Result ReadBackup(ui::ProgressBox* p,fs::Fs& sd,const Save& save,const std::stri
 }
 }
 Result ListSaveBackups(ui::ProgressBox* p,const Save& save,std::vector<std::string>& result){
-    R_UNLESS(nexus::transfer::Active()==nexus::transfer::Mode::Off,Invalid);result.clear();nexus::Space space{};R_TRY(nexus::QueryPhysicalSd(space));fs::FsNativeSd sd;R_TRY(sd.GetFsOpenResult());
+    R_UNLESS(nexus::transfer::LibraryStorageAvailable(),Invalid);result.clear();nexus::Space space{};R_TRY(nexus::QueryPhysicalSd(space));fs::FsNativeSd sd;R_TRY(sd.GetFsOpenResult());
     for(const auto* root:{"/switch/nexusmanager/save-backups","/switch/nexusmanager/save-imports"}){
         if(!sd.DirExists(root))continue;
         fs::Dir dir;R_TRY(sd.OpenDirectory(root,FsDirOpenMode_ReadDirs,&dir));
         auto e=std::make_unique<FsDirectoryEntry>();size_t examined{};
         for(;;){R_TRY(p->ShouldExitResult());s64 count{};R_TRY(dir.Read(&count,1,e.get()));if(!count)break;R_UNLESS(++examined<=4096 && result.size()<256,Invalid);
-            if(e->type!=FsDirEntryType_Dir || !memchr(e->name,0,sizeof(e->name)))continue;
+            if(e->type!=FsDirEntryType_Dir || !memchr(e->name,0,sizeof(e->name)) || std::string_view(e->name).ends_with(".partial"))continue;
             const auto folder=std::string(root)+"/"+e->name;BackupPlan plan;
             if(R_SUCCEEDED(ReadBackup(p,sd,save,folder,plan,false)))result.push_back(folder);
         }
     }std::sort(result.begin(),result.end());return p->ShouldExitResult();
 }
 Result RestoreSave(ui::ProgressBox* p,const Save& save,const std::string& folder,std::string& detail){
-    detail="Restore stopped before changing the save. Use a complete Nexus version 2 backup for this same game/user. Disconnect PC transfer first."_nx;
-    R_UNLESS(nexus::transfer::Active()==nexus::transfer::Mode::Off && Supported(save.info),Invalid);
+    detail="Restore stopped before changing the save. Choose a complete Nexus backup for this game and player. Close the game and try again."_nx;
+    R_UNLESS(nexus::transfer::LibraryStorageAvailable() && Supported(save.info),Invalid);
     nexus::Space space{};R_TRY(nexus::QueryPhysicalSd(space));fs::FsNativeSd sd;R_TRY(sd.GetFsOpenResult());
     BackupPlan plan;R_TRY(ReadBackup(p,sd,save,folder,plan,true));
     FsSaveDataExtraData before{},current{};R_TRY(Extra(save.info,before));R_UNLESS(SameSave(before,save.info) && before.journal_size>0,Invalid);

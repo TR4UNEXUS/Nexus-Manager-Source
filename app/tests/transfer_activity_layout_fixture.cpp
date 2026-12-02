@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/transfer_activity.hpp"
+#include "nexus/paired_activity.hpp"
 #include "nanovg.h"
 #include <cassert>
 #include <cmath>
@@ -26,6 +27,7 @@ const char* getButton(Button b){return b==Button::UP?"Up":b==Button::DOWN?"Down"
 }
 // VIOLET
 // TRANSFER_UI
+// PAIRED_UI
 std::map<int,std::pair<int,int>> textures;int next_texture{};
 int Create(void*){return 1;}int CreateTexture(void*,int,int w,int h,int,const unsigned char*){textures[++next_texture]={w,h};return next_texture;}
 int DeleteTexture(void*,int){return 1;}int UpdateTexture(void*,int,int,int,int,int,const unsigned char*){return 1;}
@@ -71,6 +73,14 @@ int main(int argc,char** argv){
         cursor.Scroll(state,-1);capture::text.clear();
         nvgBeginFrame(vg,1280,720,1);transferui::Draw(vg,{42,106,1196,533},state,cursor,view);nvgEndFrame(vg);
         for(const auto& line:capture::text)assert(line.font>=14&&line.width<=1148.1);
+    }
+    nexus::wifi::activity::Monitor paired;
+    paired.Begin("Example adventure","Direct Play",{2,50},16*1048576);
+    paired.Start(nexus::wifi::activity::Phase::Receiving,0);paired.Advance(4*1048576);
+    capture::text.clear();
+    nvgBeginFrame(vg,1280,720,1);transferui::DrawPaired(vg,{42,106,1196,533},paired.Read(500000000));nvgEndFrame(vg);
+    for(auto wanted:{"Example adventure","File 2/50","25%","8.0 MiB/s","Receiving from your PC"}){
+        assert(std::any_of(capture::text.begin(),capture::text.end(),[&](auto& row){return row.text.find(wanted)!=std::string::npos;}));
     }
     nvgDeleteInternal(vg);std::cout<<"Live transfer production drawing: real font metrics, long/UTF-8 filenames, log history, known/unknown sizes, stopping and delayed-storage views passed\n";
 }

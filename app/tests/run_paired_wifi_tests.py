@@ -85,12 +85,25 @@ with tempfile.TemporaryDirectory() as directory:
                 if request(pinned, token, "HELLO")==b"OK":
                     break
                 time.sleep(.05)
+            assert request(pinned, token, "HELLO", "queue1")==b"OK QUEUE1"
+            assert request(pinned, token, "GAME", "queue1/8/2/-")==b"ERR"
             # Finish the updater while an authenticated upload owns an accepted socket.
             with socket.create_connection(address, timeout=4) as sock, context.wrap_socket(sock) as tls, tls.makefile("rb") as incoming:
                 assert hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest()==pinned
-                tls.sendall(f"GAME\t{token}\t-\t8192\tsample.nsp\n".encode())
+                queue_arg = "queue1/2/50/-" if first else "-"
+                tls.sendall(f"GAME\t{token}\t{queue_arg}\t8192\tsample.nsp\n".encode())
                 assert incoming.readline()==b"READY\n"
                 tls.sendall(b"N"*4096)
+                for _ in range(40):
+                    proc.stdin.write("progress\n")
+                    proc.stdin.flush()
+                    name, count, amount = proc.stdout.readline().rstrip("\n").split(" ")
+                    if int(amount.split("/")[0]):
+                        break
+                    time.sleep(.025)
+                assert name=="sample.nsp" and count==("2/50" if first else "")
+                current,total=map(int,amount.split("/"))
+                assert 0<current<=4096 and total==8192
                 proc.stdin.write("updater-finished\n")
                 proc.stdin.flush()
                 assert proc.stdout.readline().strip()=="released socket device"

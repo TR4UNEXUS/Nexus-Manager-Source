@@ -65,7 +65,7 @@ Result WriteLocal(const std::string& text,const char* dest=Export){
 // Each transport reads the same bounded pages. The session prevents a stale
 // thumbnail from being shown against a later scan.
 struct ArtworkPages {
-    std::string header,body;
+    std::string header,body,hashes;
     unsigned pages{};
     bool stopped{};
     explicit ArtworkPages(const std::string& id):header("NXICONS1\t"+id+"\n"),body(header){}
@@ -73,6 +73,9 @@ struct ArtworkPages {
         if(body==header||stopped)return;
         char dest[96];std::snprintf(dest,sizeof(dest),"sdmc:/switch/nexusmanager/pc-library/icons-%04u.tsv",pages);
         if(pages>=1000||R_FAILED(WriteLocal(body,dest))){stopped=true;return;}
+        std::array<u8,32> hash{};
+        sha256CalculateHash(hash.data(),body.data()+header.size(),body.size()-header.size());
+        hashes+=Hex(hash.data(),hash.size())+"\n";
         ++pages;body=header;
     }
     void PruneOlderPages()const{
@@ -160,7 +163,7 @@ Result SaveModContents(ui::ProgressBox* p,u64 gen){
 Result PrepareConnection(ui::ProgressBox* p,u64 gen,const std::string& ticket_result){
     mod_games.clear();session.clear();offered.clear();offered_nros.clear();std::string nro_choices;std::array<u8,16> token{};randomGet(token.data(),token.size());
     const auto id=Hex(token.data(),token.size());std::string out="NXREMOTE1\t"+id+"\n";
-    out+="notice\tWi-Fi installs to SD card and system memory available\nnotice\tMods contents listing available\nnotice\tPaired SD and USB browsers available\nnotice\tBrowser deletion available\nnotice\tPaired cleanup available\n";
+    out+="notice\tWi-Fi installs to SD card and system memory available\nnotice\tMods contents listing available\nnotice\tPaired SD and USB browsers available\nnotice\tBrowser deletion available\nnotice\tPaired cleanup available\nnotice\tPaired game saves available\nnotice\tSave file listings available\n";
     if(gen)out+="notice\tDirect Play uploads available\nnotice\tShared USB libraries and game mods available\n";
     if(!ticket_result.empty())out+="notice\tTicket cleanup: "+Field(ticket_result)+"\n";
     ArtworkPages artwork(id);
@@ -243,6 +246,8 @@ Result PrepareConnection(ui::ProgressBox* p,u64 gen,const std::string& ticket_re
     R_TRY(p->ShouldExitResult());R_UNLESS(out.size()<=Limit,nexus::Invalid);
     if(gen){nexus::Client usb;R_TRY(usb.Check(gen));}
     artwork.Flush();
+    if(artwork.pages && R_SUCCEEDED(WriteLocal("NXICONHASH1\t"+id+"\n"+artwork.hashes,"sdmc:/switch/nexusmanager/pc-library/icons-index.tsv")))
+        out+="notice\tArtwork page checksums available\n";
     if(artwork.pages)out+="notice\tGame and NRO artwork pages: "+std::to_string(artwork.pages)+"\n";
     R_UNLESS(out.size()<=Limit,nexus::Invalid);
     R_TRY(WriteLocal(out));artwork.PruneOlderPages();session=id;return 0;

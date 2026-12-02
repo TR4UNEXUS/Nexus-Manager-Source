@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/wifi_link.hpp"
+#include "nexus/paired_activity.hpp"
 #include "nexus/lifecycle.hpp"
 #include "nexus/network_socket_config.hpp"
 #include <cerrno>
@@ -159,7 +160,8 @@ void Serve(int fd,IdentityContext& identity){
     }
     if(!lifecycle::CanPoll()){t.Line("WAIT\n");return;}
     if(parts[0]=="HELLO"){
-        if(!serving)wanted=true;t.Line(serving?"OK\n":"WAIT\n");return;
+        if(!serving)wanted=true;
+        t.Line(!serving?"WAIT\n":parts[2]=="queue1"?"OK QUEUE1\n":"OK\n");return;
     }
     std::unique_lock lease(io);
     if(!serving||!lifecycle::CanPoll()){t.Line("WAIT\n");return;}
@@ -167,10 +169,42 @@ void Serve(int fd,IdentityContext& identity){
     if(end.ec!=std::errc{}||end.ptr!=value.data()+value.size()||size>(1ULL<<44)||parts[4].find('\0')!=parts[4].npos){t.Line("ERR\n");return;}
     if (parts[0]=="DIRECTFILE" && size>=1024*1024)
         transport.buffer.reset(new(std::nothrow) unsigned char[SocketInput::Capacity]);
-    const auto read=[&](void* buf,size_t len)->int{return mbedtls_ssl_read(&t.ssl,static_cast<unsigned char*>(buf),len);};
-    const auto send=[&](const void* buf,size_t len){return t.SendAll(buf,len);};
-    if(!Transfer(parts[0]=="GAME" && parts[2]=="card1" ? std::string_view("GAMECARD") :
-        parts[0]=="REQUEST" && parts[2]=="review1" ? std::string_view("REQUESTREVIEW") : parts[0],parts[4],size,read,send))t.Line("ERR\n");
+    activity::Queue queue;
+    auto argument=parts[2];
+    if (!activity::ParseQueue(argument,queue)) { t.Line("ERR\n"); return; }
+    const auto op=parts[0],path=parts[4];
+    const auto operation=activity::Operation(op);
+    const bool track=!operation.empty() && !((op=="PORTSD" || op=="PORTUSB") && path.ends_with("/NexusPort.ready"));
+    auto& monitor=activity::Current();
+    if (track) monitor.Begin(std::string(activity::DisplayName(op,path)),std::string(operation),queue,size);
+    bool receiving=false,acknowledged=false;
+    uint64_t received=0,pending=0;
+    const auto read=[&](void* buf,size_t len)->int {
+        int bytes=mbedtls_ssl_read(&t.ssl,static_cast<unsigned char*>(buf),len);
+        if (receiving && bytes>0) {
+            received+=bytes;pending+=bytes;
+            if (received==static_cast<uint64_t>(bytes) || pending>=65536 || received>=size) { monitor.Advance(pending);pending=0; }
+        }
+        return bytes;
+    };
+    const auto send=[&](const void* buf,size_t len) {
+        if (!t.SendAll(buf,len)) return false;
+        if (track && op!="SAVEGET") {
+            std::string_view response(static_cast<const char*>(buf),len);
+            if (response=="READY\n") { receiving=true;monitor.Start(activity::Phase::Receiving); }
+            else if (response=="CHECKING\n") monitor.Start(activity::Phase::Checking);
+            else if (response=="OK\n") acknowledged=true;
+        }
+        return true;
+    };
+    const auto verb=op=="GAME" && argument=="card1" ? std::string_view("GAMECARD") :
+        op=="REQUEST" && argument=="review1" ? std::string_view("REQUESTREVIEW") : op;
+    const bool handled=Transfer(verb,path,size,read,send);
+    if (track) {
+        if (pending) monitor.Advance(pending);
+        monitor.End(handled && (acknowledged || op=="SAVEGET"));
+    }
+    if (!handled) t.Line("ERR\n");
 }
 // Keep the listener's descriptors in the BSD service, outside the temporary
 // newlib socket device used by curl, FTP and the network browser. libnx

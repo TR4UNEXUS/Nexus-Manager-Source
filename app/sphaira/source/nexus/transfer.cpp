@@ -1,6 +1,7 @@
 #include "nexus/localize.hpp"
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/transfer.hpp"
+#include "nexus/paired_activity.hpp"
 #include "nexus/badge_format.hpp"
 #include "nexus/network_socket_config.hpp"
 #include "nexus/transfer_policy.hpp"
@@ -11,6 +12,7 @@
 #include "nexus/mod_contents.hpp"
 #include "nexus/paired_files.hpp"
 #include "nexus/paired_cleanup.hpp"
+#include "nexus/manager_tools.hpp"
 #include "nexus/lifecycle.hpp"
 #include "nexus/nx_Client.hpp"
 #include "ui/progress_box.hpp"
@@ -398,6 +400,7 @@ void Stop(){
     sphaira::nexusapp::exchange::CancelPendingRemoval();
     directupload::links.CancelPending();
     pairedcleanup::Reset();
+    sphaira::nexusmanager::ResetSaveReceipt();
     if(ftpOpen)sphaira::ftpsrv::Exit();
     if(mtpOpen)sphaira::libhaze::Exit();
     ftpOpen=mtpOpen=false;
@@ -414,6 +417,7 @@ void Stop(){
     awake=refreshAwake=false;
     if(mode!=Mode::Off)nexus::Log("manager-transfer-stop",lastError.load());
     {std::scoped_lock lock(queueMutex);jobs.clear();ftpStream.reset();}endpoint.clear();mode=Mode::Off;
+    wifi::activity::Current().Reset();
     activity::Get().Stop();
 }
 Result RunPairedGameRemoval(sphaira::ui::ProgressBox* p, const sphaira::nexusapp::CleanupItem& item, std::string& status){
@@ -442,6 +446,11 @@ Result RunPairedGameRemoval(sphaira::ui::ProgressBox* p, const sphaira::nexusapp
     }
     nexus::Log("pc-paired-game-delete",rc,item.application);
     return rc;
+}
+Result PairedSave(sphaira::ui::ProgressBox* p,const std::string& request,std::string& detail){
+    R_UNLESS(mode==Mode::PairedWifi&&directupload::links.Busy()&&lifecycle::CanPoll(),Bad);
+    pairedRemovalWorker=true;ON_SCOPE_EXIT(pairedRemovalWorker=false);
+    return sphaira::nexusmanager::RunSaveRequest(p,request,detail);
 }
 Result PairedCleanup(sphaira::ui::ProgressBox* p,const std::string& nonce,bool scan,std::string& detail){
     R_UNLESS(mode==Mode::PairedWifi&&directupload::links.Busy()&&lifecycle::CanPoll(),Bad);
@@ -503,6 +512,7 @@ Result PrepareSession(sphaira::ui::ProgressBox* p,SessionView view){
     startupMessage.clear();nexus::Log("pc-D10-sphaira-prepare-begin",0);
     R_TRY(StartupStep("pc-prepare-state","Close the current transfer or installation first. Use full-memory mode, not Album."_nx,p && mode==Mode::Off && !installBusy && !sphaira::App::IsApplet()?0:Bad));
     Stop();{std::scoped_lock lock(modMutex);modReviews.clear();}
+    wifi::activity::Current().Reset();
     activity::Get().Start("Preparing PC transfer"_nx);omitted=0;failed=false;lastError=0;usbProblem.clear();
     auto run=[&]()->Result{
         R_TRY(p->ShouldExitResult());R_UNLESS(lifecycle::CanPoll(),Bad);
@@ -540,7 +550,7 @@ Result PrepareSession(sphaira::ui::ProgressBox* p,SessionView view){
         if(share_library)R_TRY(StartupStep("pc-library-publish","The Switch library could not be read. Check the storage connection and try again."_nx,inventory));
         for(auto purpose:{Use::FilesUsb,Use::InstallSd,Use::InstallUsb,Use::SaveDownloads,Use::SaveUploads,Use::BrowseUsb,Use::PortsSd,Use::PortsUsb,Use::Library,Use::Requests}){
             R_TRY(p->ShouldExitResult());R_UNLESS(lifecycle::CanPoll(),Bad);p->SetTitle(VolumeName(purpose));
-            if(view==SessionView::Paired&&(purpose==Use::FilesUsb||purpose==Use::SaveDownloads||purpose==Use::SaveUploads))continue;
+            if(view==SessionView::Paired&&purpose==Use::FilesUsb)continue;
             if(!share_library&&(purpose==Use::BrowseUsb||purpose==Use::PortsSd||purpose==Use::PortsUsb||purpose==Use::Library||purpose==Use::Requests))continue;
             if(R_FAILED(inventory)&&(purpose==Use::Library||purpose==Use::Requests))continue;
             const bool usb=Usb(purpose);if(usb && !usbPin && purpose!=Use::InstallUsb)continue;
@@ -693,6 +703,31 @@ bool PairedTransfer(std::string_view op,std::string_view relative,uint64_t size,
         if(game||op=="CLEANSCAN"||op=="CLEANAPPLY")return send("BUSY\n",5);
         return false;
     }
+    if(op=="SAVERESULT" || op=="SAVEFILES" || op=="SAVESCAN" || op=="SAVEOPTIONS" || op=="SAVEBACK" || op=="SAVERESTORE"){
+        if(size || mode!=Mode::PairedWifi || !lifecycle::CanPoll() || relative.size()<32 || relative.size()>220)return false;
+        const auto nonce=relative.substr(0,32);
+        if(nonce.find_first_not_of("0123456789abcdef")!=nonce.npos)return false;
+        if(op=="SAVERESULT"){
+            unsigned page{};
+            if(relative!=nonce){
+                if(relative.size()<34 || relative.size()>36 || relative[32]!='/')return false;
+                for(char c:relative.substr(33)){
+                    if(c<'0'||c>'9')return false;
+                    page=page*10+static_cast<unsigned>(c-'0');
+                }
+            }
+            auto result=sphaira::nexusmanager::SaveReceipt(nonce,page);
+            if(result.empty())return false;
+            auto header="DATA "+std::to_string(result.size())+"\n";
+            return send(header.data(),header.size()) && send(result.data(),result.size());
+        }
+        if((op=="SAVESCAN" && relative.size()!=32) || (op!="SAVESCAN" && (relative.size()<=33 || relative[32]!='|')))return false;
+        std::scoped_lock lock(queueMutex);
+        if(installBusy||ftpStream||!jobs.empty())return send("BUSY\n",5);
+        directupload::Link job{};job.folder=std::string(nonce)+"|"+std::string(op)+std::string(relative.substr(32));
+        job.save_job=true;job.save_read=op=="SAVESCAN"||op=="SAVEOPTIONS"||op=="SAVEFILES";
+        return directupload::links.Start(nonce,std::move(job)) && send("ACCEPTED\n",9);
+    }
     if(op=="CLEANSCAN"||op=="CLEANLIST"||op=="CLEANAPPLY"||op=="CLEANRESULT"){
         if(mode!=Mode::PairedWifi||!lifecycle::CanPoll())return false;
         {std::scoped_lock lock(queueMutex);if(installBusy||ftpStream||!jobs.empty())return send("BUSY\n",5);}
@@ -742,13 +777,19 @@ bool PairedTransfer(std::string_view op,std::string_view relative,uint64_t size,
         }
         return installing?send("BUSY\n",5):send("ACCEPTED\n",9);
     }
-    const bool listing=op=="LIST",library=op=="LIB",directory=op=="MKSD"||op=="MKUSB";
+    const bool save_get=op=="SAVEGET",save_list=op=="SAVEDIR",save_put=op=="SAVEPUT",save_mkdir=op=="SAVEMK";
+    const bool save_io=save_get||save_list||save_put||save_mkdir;
+    if(save_io){
+        if(mode!=Mode::PairedWifi||!lifecycle::CanPoll()||relative.empty()||size>(1ULL<<40)||(size&&!save_put))return false;
+        std::scoped_lock lock(queueMutex);if(installBusy||ftpStream||!jobs.empty())return send("BUSY\n",5);
+    }
+    const bool listing=op=="LIST"||save_list,library=op=="LIB",directory=op=="MKSD"||op=="MKUSB"||save_mkdir;
     Use use{};
-    if(library)use=Use::Library;else if(listing)use=Use::BrowseUsb;
+    if(save_list||save_get)use=Use::SaveDownloads;else if(save_put||save_mkdir)use=Use::SaveUploads;else if(library)use=Use::Library;else if(listing)use=Use::BrowseUsb;
     else if(game)use=usb_game?Use::InstallUsb:Use::InstallSd;else if(op=="PORTSD"||op=="MKSD")use=Use::PortsSd;
     else if(op=="PORTUSB"||op=="MKUSB")use=Use::PortsUsb;else if(op=="REQUEST"||op=="REQUESTREVIEW")use=Use::Requests;else return false;
     if(relative.size()>740||relative.starts_with('/')||relative.find('\\')!=relative.npos)return false;
-    if(library&&relative!="library.tsv"){
+    if(library&&relative!="library.tsv"&&relative!="icons-index.tsv"){
         if(relative.size()!=14||!relative.starts_with("icons-")||!relative.ends_with(".tsv")||
            relative.substr(6,4).find_first_not_of("0123456789")!=relative.npos)return false;
     }
@@ -801,6 +842,7 @@ bool PairedTransfer(std::string_view op,std::string_view relative,uint64_t size,
             if(!exact(title.data(),names)||!exact(icon.data(),image))return false;
             if(title.find_first_of("/\\")!=title.npos)title.clear();
             title=activity::Clean(title,240);
+            wifi::activity::Current().Title(title);
             if(!icon.empty()&&!nexus_badge::Jpeg(icon.data(),icon.size(),256))icon.clear();
         }
         const auto opened=area->ReceiveStream(dest,&file,target,s64(size),std::move(title),std::move(icon));
@@ -808,13 +850,20 @@ bool PairedTransfer(std::string_view op,std::string_view relative,uint64_t size,
             nexus::Log("pc-wifi-stream-start",opened,area->generation);
             char reason[32];std::snprintf(reason,sizeof(reason),"START %08X\n",unsigned(opened));return reply(reason);
         }
-    }else if(bridge_open(&file,path.c_str(),library?FtpVfsOpenMode_READ:FtpVfsOpenMode_WRITE))return false;
+    }else if(bridge_open(&file,path.c_str(),(library||save_get)?FtpVfsOpenMode_READ:FtpVfsOpenMode_WRITE))return false;
     ON_SCOPE_EXIT(if(file)bridge_close(&file));
     constexpr size_t install_block=128*1024;
     auto buf=std::make_unique<unsigned char[]>(game?install_block:65536);
-    if(library){
-        s64 n{};if(R_FAILED(file->owner->Size(file,&n))||n<0||n>8*1024*1024||!reply("DATA "+std::to_string(n)+"\n"))return false;
-        while(n){int got=bridge_read(&file,buf.get(),std::min<s64>(n,65536));if(got<=0||!send(buf.get(),got))return false;n-=got;}return true;
+    if(library||save_get){
+        s64 n{};if(R_FAILED(file->owner->Size(file,&n))||n<0||n>(save_get?(1LL<<40):8*1024*1024)||!reply("DATA "+std::to_string(n)+"\n"))return false;
+        if(save_get)wifi::activity::Current().StartSending(n);
+        while(n){
+            int got=bridge_read(&file,buf.get(),std::min<s64>(n,65536));
+            if(got<=0||!send(buf.get(),got))return false;
+            if(save_get)wifi::activity::Current().Advance(got);
+            n-=got;
+        }
+        return true;
     }
     if(!reply("READY\n"))return false;
     if(game){

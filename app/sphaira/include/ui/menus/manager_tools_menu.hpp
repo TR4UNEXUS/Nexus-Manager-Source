@@ -5,14 +5,18 @@
 #include "nexus/file_manager.hpp"
 #include "ui/file_manager_layout.hpp"
 #include <optional>
+#include <map>
 namespace sphaira::ui::menu::managertools {
 enum class Mode { Volumes, Files, Saves };
 struct Menu final : MenuBase {
     explicit Menu(Mode,const std::string& folder="/");
+    ~Menu();
     const char* GetShortTitle() const override {return "Nexus Manager";}
     void Update(Controller*,TouchInfo*) override;
     void Draw(NVGcontext*,Theme*) override;
 private:
+    std::map<u64,int> save_icons;
+    void ClearSaveIcons();
     Mode mode;size_t selected{};bool pending{},usb{};u64 generation{};
     std::string path="/";
     std::vector<nexusapp::Item> files;

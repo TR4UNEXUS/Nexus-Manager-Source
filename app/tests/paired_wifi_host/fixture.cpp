@@ -1,4 +1,5 @@
 #include "nexus/wifi_link.hpp"
+#include "nexus/paired_activity.hpp"
 #include <switch.h>
 #include <iostream>
 #include <filesystem>
@@ -20,6 +21,10 @@ int main(int argc,char** argv){
     std::string s;
     while(std::getline(std::cin,s)){
         if(s=="updater-finished"){otherSocketClientClose();assert(bsd_refs==1);std::cout<<"released socket device"<<std::endl;}
+        if(s=="progress"){
+            auto file=activity::Current().Read();
+            std::cout<<file.name<<" "<<file.queue.Label()<<" "<<file.bytes<<"/"<<file.size<<std::endl;
+        }
         if(s=="updater-open"){otherSocketClientOpen();std::cout<<"opened socket device"<<std::endl;}
         if(s=="poll-error"){
             const auto previous=service_releases.load();fail_poll=true;

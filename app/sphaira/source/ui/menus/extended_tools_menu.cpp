@@ -8,7 +8,7 @@
 #include "ui/nvg_util.hpp"
 #include "ui/option_box.hpp"
 #include "ui/sidebar.hpp"
-#include "ui/transfer_activity.hpp"
+#include "ui/paired_activity.hpp"
 #include "nexus/cartridge.hpp"
 #include "nexus/transfer.hpp"
 #include "nexus/transfer_exports.hpp"
@@ -78,7 +78,8 @@ void Menu::Update(Controller* c,TouchInfo* touch){
     if(mode==Mode::Transfer&&HasFocus()&&nexus::transfer::Active()==nexus::transfer::Mode::PairedWifi){
         if(auto job=nexus::directupload::links.Take()){
             auto detail=std::make_shared<std::string>();
-            App::Push<ProgressBox>(0,(job->cleanup_scan||job->cleanup_apply)?"Clean up"_nx:(job->paste||job->remove_file)?"File manager"_nx:(job->mod||job->remove_mod)?"Game mods"_nx:"Direct Play"_nx,job->cleanup_scan?"Checking unused game files and tickets"_nx:job->cleanup_apply?"Removing selected items"_nx:job->remove_file?"Deleting selected files"_nx:job->paste?"Pasting files"_nx:job->remove_mod?"Deleting selected mod"_nx:job->mod?"Registering game mod"_nx:"Adding game to HOME"_nx,[job=*job,detail](ProgressBox* p)->Result{
+            App::Push<ProgressBox>(0,job->save_job?"Game saves"_nx:(job->cleanup_scan||job->cleanup_apply)?"Clean up"_nx:(job->paste||job->remove_file)?"File manager"_nx:(job->mod||job->remove_mod)?"Game mods"_nx:"Direct Play"_nx,job->save_job?(job->save_read?"Finding saves and backups"_nx:"Processing the selected save"_nx):job->cleanup_scan?"Checking unused game files and tickets"_nx:job->cleanup_apply?"Removing selected items"_nx:job->remove_file?"Deleting selected files"_nx:job->paste?"Pasting files"_nx:job->remove_mod?"Deleting selected mod"_nx:job->mod?"Registering game mod"_nx:"Adding game to HOME"_nx,[job=*job,detail](ProgressBox* p)->Result{
+                if(job.save_job)return nexus::transfer::PairedSave(p,job.folder,*detail);
                 if(job.cleanup_scan||job.cleanup_apply)return nexus::transfer::PairedCleanup(p,job.folder,job.cleanup_scan,*detail);
                 if(job.remove_file)return nexus::transfer::RemoveBrowserItem(p,job.folder,*detail);
                 if(job.paste)return nexus::transfer::PasteFiles(p,job.folder,*detail);
@@ -89,7 +90,7 @@ void Menu::Update(Controller* c,TouchInfo* touch){
                 char status[32];std::snprintf(status,sizeof(status),"FAILED %08X",unsigned(rc));
                 nexus::directupload::links.Finish(R_SUCCEEDED(rc)?"DONE":status);
                 if(R_FAILED(rc))App::PushErrorBox(rc,*detail);
-            },ProgressBoxOption::None,job->cleanup_scan?nexus::safety::Operation::ReadOnly:nexus::safety::Operation::MayWrite);
+            },ProgressBoxOption::None,(job->cleanup_scan||job->save_read)?nexus::safety::Operation::ReadOnly:nexus::safety::Operation::MayWrite);
             return;
         }
         if(auto item=nexusapp::exchange::TakePairedRemoval()){
@@ -124,6 +125,12 @@ void Menu::Update(Controller* c,TouchInfo* touch){
 void Menu::Draw(NVGcontext* vg,Theme* theme){
     MenuBase::Draw(vg,theme);violet::Card(vg,{42,106,1196,533},false);
     if(mode==Mode::Transfer&&activity_visible){
+        if(nexus::transfer::Active()==nexus::transfer::Mode::PairedWifi){
+            auto file=nexus::wifi::activity::Current().Read();
+            if(file.phase!=nexus::wifi::activity::Phase::Idle){
+                transferui::DrawPaired(vg,{42,106,1196,533},file);return;
+            }
+        }
         transferui::Draw(vg,{42,106,1196,533},nexus::transfer::activity::Get().Read(),activity_cursor);return;
     }
     auto fg=theme->GetColour(ThemeEntryID_TEXT);auto muted=violet::Lilac();

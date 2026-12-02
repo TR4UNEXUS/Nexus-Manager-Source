@@ -23,6 +23,7 @@ void PollInstall();
 void ShowNextInstall();
 bool LibraryStorageAvailable();
 Result RunPairedGameRemoval(sphaira::ui::ProgressBox*, const sphaira::nexusapp::CleanupItem&, std::string& status);
+Result PairedSave(sphaira::ui::ProgressBox*,const std::string&,std::string& detail);
 Result PairedCleanup(sphaira::ui::ProgressBox*,const std::string&,bool scan,std::string& detail);
 Result PasteFiles(sphaira::ui::ProgressBox*,const std::string& spec,std::string& detail);
 Result RemoveBrowserItem(sphaira::ui::ProgressBox*,const std::string& spec,std::string& detail);

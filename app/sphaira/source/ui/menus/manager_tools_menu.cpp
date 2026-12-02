@@ -6,8 +6,10 @@
 #include "ui/nvg_util.hpp"
 #include "ui/option_box.hpp"
 #include "ui/sidebar.hpp"
+#include "ui/popup_list.hpp"
 #include "ui/file_manager_layout.hpp"
 #include "app.hpp"
+#include "image.hpp"
 #include "utils/utils.hpp"
 #include "utils/devoptab.hpp"
 #include <algorithm>
@@ -27,13 +29,31 @@ bool FullMemory(){
     if(!App::IsApplet())return true;
     App::Push<OptionBox>("Open Nexus Manager in full-memory mode (hold R while starting a game), or use its HOME app. File and save tools are unavailable in Album mode."_nx,"Close"_nx,[](auto){});return false;
 }
+void ViewSaveFiles(const nexusmanager::Save& save){
+    auto listing=std::make_shared<nexusmanager::SaveContents>();
+    App::Push<ProgressBox>(0,"Reading save files"_nx,save.name,[save,listing](ProgressBox* p){
+        return nexusmanager::InspectSave(p,save,*listing);
+    },[save,listing](Result rc){
+        if(R_FAILED(rc)){App::PushErrorBox(rc,"Could not read this save. Close the game and try again."_nx);return;}
+        const auto summary=save.name+" · "+save.profile+" · "+std::to_string(listing->files.size())+" files · "+std::to_string(listing->used)+" bytes";
+        if(listing->files.empty()){App::Push<OptionBox>(summary,"Close"_nx,[](auto){});return;}
+        PopupList::Items rows;
+        rows.reserve(listing->files.size());
+        for(const auto& file:listing->files)rows.push_back(utils::formatSizeStorage(file.size)+"   "+nexusmanager::Display(file.path));
+        App::Push<PopupList>(summary,rows,[listing](std::optional<s64> index){
+            if(!index || *index<0 || static_cast<size_t>(*index)>=listing->files.size())return;
+            const auto& file=listing->files[*index];
+            App::Push<OptionBox>(nexusmanager::Display(file.path)+"\n\n"+std::to_string(file.size)+" bytes","Close"_nx,[](auto){});
+        });
+    },ProgressBoxOption::None,nexus::safety::Operation::ReadOnly);
+}
 void ChooseRestore(const nexusmanager::Save& save){
     auto folders=std::make_shared<std::vector<std::string>>();
     App::Push<ProgressBox>(0,"Finding matching backups"_nx,save.name,[save,folders](ProgressBox* p){return nexusmanager::ListSaveBackups(p,save,*folders);},[save,folders](Result rc){
         if(R_FAILED(rc)){App::PushErrorBox(rc,"Could not list backups. Finish PC transfer first. No save was changed."_nx);return;}
         if(folders->empty()){App::Push<OptionBox>("No complete Nexus version 2 backup matches this game and user.\n\nUpload the whole backup folder using PC transfer > Upload save backups, then disconnect. Older Nexus backups and DBI formats are not accepted for restore."_nx,"Close"_nx,[](auto){});return;}
         auto choices=std::make_unique<Sidebar>("Restore backup"_nx,save.name,Sidebar::Side::RIGHT);
-        for(const auto& folder:*folders)choices->Add<SidebarEntryCallback>(folder.substr(folder.find_last_of('/')+1),[save,folder]{
+        for(const auto& folder:*folders)choices->Add<SidebarEntryCallback>(nexusmanager::SaveBackupLabel(folder)+" · "+save.profile,[save,folder]{
             App::Push<OptionBox>(nexusmanager::SaveDetails(save)+"\n\nReplace this save with:\n"_nx+folder+"\n\nClose the game first. All backup files will be checked. The current save will be backed up before any replacement. Keep power and SD connected until it finishes."_nx,"Cancel"_nx,"Restore"_nx,0,[save,folder](auto answer){
                 if(!answer || *answer!=1)return;auto detail=std::make_shared<std::string>();
                 App::Push<ProgressBox>(0,"Restore save"_nx,save.name,[save,folder,detail](ProgressBox* p){const auto rc=nexusmanager::RestoreSave(p,save,folder,*detail);nexus::Log("manager-save-restore",rc);return rc;},[detail](Result rc){if(R_FAILED(rc))App::PushErrorBox(rc,*detail);else App::Push<OptionBox>(*detail,"Close",[](auto){});});
@@ -43,6 +63,8 @@ void ChooseRestore(const nexusmanager::Save& save){
     },ProgressBoxOption::None,nexus::safety::Operation::ReadOnly);
 }
 }
+void Menu::ClearSaveIcons(){for(auto [_,icon]:save_icons)if(icon>0)nvgDeleteImage(App::GetVg(),icon);save_icons.clear();}
+Menu::~Menu(){ClearSaveIcons();}
 Menu::Menu(Mode initial,const std::string& folder):MenuBase("Nexus Manager",MenuFlag_None),mode(initial),pending(initial==Mode::Saves || initial==Mode::Files),path(folder){
     SetupActions();
     SetAction(Button::UP,Action{[this]{if(selected)--selected;}});
@@ -101,8 +123,8 @@ void Menu::Refresh(){
     focus_path.clear();selected=0;
     if(mode==Mode::Saves){
         auto rows=std::make_shared<std::vector<nexusmanager::Save>>();
-        App::Push<ProgressBox>(0,"Finding game saves"_nx,"Read-only inventory"_nx,[rows](ProgressBox* p){return nexusmanager::ListSaves(p,*rows);},[this,rows](Result rc){
-            saves.clear();if(R_FAILED(rc)){App::PushErrorBox(rc,"Could not list game saves. No saves were changed."_nx);return;}saves=std::move(*rows);
+        App::Push<ProgressBox>(0,"Finding game saves"_nx,"Read-only inventory"_nx,[rows](ProgressBox* p){return nexusmanager::ListSaves(p,*rows,true);},[this,rows](Result rc){
+            ClearSaveIcons();saves.clear();if(R_FAILED(rc)){App::PushErrorBox(rc,"Could not list game saves. No saves were changed."_nx);return;}saves=std::move(*rows);
         },ProgressBoxOption::None,nexus::safety::Operation::ReadOnly);
     }else if(mode==Mode::Files){
         const auto source=usb;const auto folder=path;
@@ -227,6 +249,7 @@ void Menu::Open(){
     }
     const auto save=saves[selected];
     auto choices=std::make_unique<Sidebar>(save.name,"Save backup and restore"_nx,Sidebar::Side::RIGHT);
+    choices->Add<SidebarEntryCallback>("View save files"_nx,[save]{ViewSaveFiles(save);},"See each file and how much space it uses."_nx);
     choices->Add<SidebarEntryCallback>("Back up save"_nx,[save]{App::Push<OptionBox>(nexusmanager::SaveDetails(save)+"\n\nBack up this save to SD? The original is kept. Close the game first. Every copied file is verified."_nx,"Cancel"_nx,"Back up"_nx,0,[save](auto answer){
         if(!answer || *answer!=1)return;
         auto detail=std::make_shared<std::string>();
@@ -273,7 +296,14 @@ void Menu::Draw(NVGcontext* vg,Theme* theme){
         const auto row=view::Row(i,mode==Mode::Files);const float y=row.y;violet::Card(vg,{row.x,row.y,row.w,row.h},i==selected,true);
         std::string label,right;
         if(mode==Mode::Volumes){label=i==2?"Network locations"_nx:i?"USB drive"_nx:"SD card"_nx;right=i==2?"SMB / NFS":"Open"_nx;}
-        else if(mode==Mode::Saves){label=saves[i].name;right=saves[i].info.save_data_type==FsSaveDataType_Account?"User save"_nx:"Device save"_nx;}
+        else if(mode==Mode::Saves){const auto& save=saves[i];label=save.name;right=save.profile;
+            if(save_icons.size()>=100 && !save_icons.contains(save.info.application_id))ClearSaveIcons();
+            auto [it,first]=save_icons.try_emplace(save.info.application_id,0);
+            if(first && save.icon && !save.icon->empty()){
+                auto image=ImageLoadIcon(*save.icon);
+                if(!image.data.empty())it->second=nvgCreateImageRGBA(vg,image.w,image.h,0,image.data.data());
+            }
+            gfx::drawImage(vg,68,y+5,40,40,it->second>0?it->second:App::GetDefaultImage(),5);}
         else {label=nexusmanager::Display(files[i].name);right=files[i].directory?"Folder"_nx:utils::formatSizeStorage(files[i].size);}
         if(mode==Mode::Files && files[i].directory){
             gfx::drawRect(vg,72,y+19,29,21,nvgRGBA(110,157,244,100),3);
