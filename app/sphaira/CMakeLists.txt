@@ -102,6 +102,7 @@ add_executable(sphaira
     source/nexus/paired_saves.cpp
     source/nexus/library_exchange.cpp
     source/nexus/direct_upload.cpp
+    source/nexus/automatic_library.cpp
     source/nexus/shared_library.cpp
     source/nexus/manager_tools.cpp
     source/nexus/file_manager.cpp

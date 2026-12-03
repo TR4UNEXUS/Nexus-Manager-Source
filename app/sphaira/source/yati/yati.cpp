@@ -480,6 +480,9 @@ struct Yati {
     Result PublishPackageMember(const NcaCollection& nca);
     Result LinkedInventory(const CnmtCollection& cnmt,u32& latest,bool& skip);
     Result CheckReuseTicket(const nca::Header&,std::span<TikCollection>);
+    bool NormalUsbInstall() const {
+        return physical_target==nexus::Target::Usb && !reuse_existing_usb_only && !config.ticket_only;
+    }
     nexus::verification::Cache usb_verified{};
     u64 alias_bytes_left{256ULL*1024*1024};
     size_t alias_candidates_left{64};
@@ -843,7 +846,11 @@ Result Yati::decompressFuncInternal(ThreadData* t) {
 
                 // try and get the ticket, if the nca requires it.
                 auto ticket = GetTicketCollection(header, t->tik);
-                R_TRY(HasRequiredTicket(header, ticket));
+                if(!ticket && NormalUsbInstall()) {
+                    R_TRY(CheckReuseTicket(header,t->tik));
+                } else {
+                    R_TRY(HasRequiredTicket(header, ticket));
+                }
 
                 if ((config.convert_to_standard_crypto && ticket) || config.lower_master_key) {
                     t->nca->modified = true;
@@ -1189,7 +1196,7 @@ Result Yati::Setup(const ConfigOverride& override) {
 }
 
 Result Yati::CheckReuseTicket(const nca::Header& header,std::span<TikCollection> tickets) {
-    if(!reuse_existing_usb_only)return HasRequiredTicket(header,tickets);
+    if(!reuse_existing_usb_only && !NormalUsbInstall())return HasRequiredTicket(header,tickets);
     if(!es::IsRightsIdValid(header.rights_id))return 0;
     if(linked_package.empty() && GetTicketCollection(header,tickets))return 0;
     // A package need not carry a ticket already held by this emuMMC/sysMMC.
@@ -1205,7 +1212,7 @@ Result Yati::CheckReuseTicket(const nca::Header& header,std::span<TikCollection>
         if(std::any_of(ids.begin(),ids.end(),[&](const auto& id){return !memcmp(&id,&header.rights_id,sizeof(id));}))return 0;
     }
     if(!linked_package.empty() && GetTicketCollection(header,tickets))return 0;
-    if(diagnostic)diagnostic->text="This package and the current system do not contain a required ticket. Choose your original backup containing the ticket. No game files were copied or deleted."_nx;
+    if(diagnostic)diagnostic->text="This game needs a permission that is missing from both the package and this Switch. Use your original backup with its matching ticket and certificate."_nx;
     return Result_YatiTicketNotFound;
 }
 
@@ -1881,7 +1888,7 @@ Result Yati::ParseTicketsIntoCollection(std::vector<TikCollection>& tickets, con
     for (const auto& collection : collections) {
         if (collection.name.ends_with(".tik")) {
             const auto cert = nexus::archive::Certificate(collections,collection.name);
-            if(!cert && !linked_package.empty())continue; // ES may already hold this right.
+            if((!cert || !cert->size) && (NormalUsbInstall() || !linked_package.empty()))continue;
             R_UNLESS(cert, Result_YatiCertNotFound);
             if(!linked_package.empty()) {
                 R_UNLESS(collection.size>0 && collection.size<=65536 && cert->size>0 && cert->size<=65536,nexus::Invalid);
@@ -2737,7 +2744,9 @@ Result InstallInternalStream(ui::ProgressBox* pbox, source::Base* source, contai
                 return !std::memcmp(&rights_id, &e.rights_id, sizeof(rights_id));
             });
 
-            // this will never fail...but just in case.
+            // In a regular USB install an unpaired permission file can be
+            // omitted. Each rights-protected NCA still requires its exact ticket.
+            if(entry==tickets.end() && yati->NormalUsbInstall())continue;
             R_UNLESS(entry != tickets.end(), Result_YatiCertNotFound);
 
             if (collection.name.ends_with(".tik")) {

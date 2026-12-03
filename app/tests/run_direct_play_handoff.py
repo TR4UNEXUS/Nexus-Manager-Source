@@ -46,7 +46,7 @@ struct Sd {Result CreateDirectoryRecursively(const std::string& s){std::filesyst
 inline Sd FsNativeSd(){return {};}
 }
 inline fs::path volume;
-inline unsigned linked{}, system_id=1;
+inline unsigned writes{},linked{}, system_id=1;
 inline bool fail_link{};
 inline const char* operator""_nx(const char* s,size_t){return s;}
 namespace sphaira::ui { struct ProgressBox {Result ShouldExitResult(){return 0;}}; }
@@ -57,6 +57,11 @@ struct Info {u64 size{};bool directory{};};
 inline Result CheckUsbFirmware(){return 0;}
 struct Status{u64 generation=7;bool Available(){return true;}};
 struct Client {
+    Result CreateDirectory(u64,const std::string& p){return fs::create_directory(Resolve(p))?0:77;}
+    Result CreateFile(u64,const std::string& p,u64 size){std::ofstream f(Resolve(p),std::ios::binary);f.close();fs::resize_file(Resolve(p),size);return 0;}
+    Result Write(u64,const std::string& p,u64 offset,const void* bytes,size_t len){std::fstream f(Resolve(p),std::ios::in|std::ios::out|std::ios::binary);f.seekp(offset);f.write(static_cast<const char*>(bytes),len);++writes;return f?0:88;}
+    Result Flush(u64){return 0;}
+    Result RenameNew(u64,const std::string& a,const std::string& b){if(fs::exists(Resolve(b)))return 88;fs::rename(Resolve(a),Resolve(b));return 0;}
     Result Query(Status& st){st={};return 0;}
     Result Check(u64 generation){return generation==7 ? 0 : Unavailable;}
     fs::path Resolve(const std::string& p) {return volume/p.substr(1);}
@@ -81,8 +86,8 @@ namespace sphaira::nexusapp {
 inline bool missing_ticket{}, registered{};
 enum class UsbImportStatus{Ready,Incomplete,TicketMissing};
 struct Meta{u64 application_id{};};
-struct Row{Meta record;UsbImportStatus status;std::string name;};
-struct UsbImportScan{std::vector<Row> titles;bool complete{};std::string detail;};
+struct Row{Meta record;UsbImportStatus status;std::string name, meta_path;};
+struct UsbImportScan{std::vector<Row> titles;bool complete{};std::string detail;u64 generation{7};unsigned unreadable_ncas{},ignored_meta{};};
 struct UsbImportResult{size_t imported{},skipped{};std::string detail,report_path;bool restart{};};
 inline Result ScanUsbImports(ui::ProgressBox*,UsbImportScan& scan,u64 gen){
     if(gen!=7)return 71;
@@ -110,7 +115,7 @@ inline Result LinkUsbPackages(ui::ProgressBox*,u64 gen,const std::vector<std::st
 '''
     (inc / "shim.hpp").write_text(shim)
     for file in ("defines.hpp","nexus/manager.hpp", "nexus/usb_import.hpp", "nexus/routing_backup.hpp",
-                 "nexus/localize.hpp", "nexus/nx_Client.hpp", "ui/progress_box.hpp"):
+                 "nexus/usb_import_scan.hpp","nexus/localize.hpp", "nexus/nx_Client.hpp", "ui/progress_box.hpp"):
         (inc / file).write_text('#include "shim.hpp"\n')
     # Exercise the production reader/import controller, leaving the graphical dialog on the Switch.
     source=(app/"sphaira/source/nexus/shared_library.cpp").read_text()
@@ -122,6 +127,7 @@ inline Result LinkUsbPackages(ui::ProgressBox*,u64 gen,const std::vector<std::st
 #include "nexus/pc_direct_play.hpp"
 #include "nexus/direct_play_request.hpp"
 #include <cassert>
+#include "nexus/automatic_library.hpp"
 #include "controller.hpp"
 int main(int argc,char** argv) {
     using namespace sphaira::nexusapp;
@@ -167,12 +173,30 @@ int main(int argc,char** argv) {
     std::filesystem::rename(parked,path);
     assert(!rc && index.report.find("Ticket missing")!=std::string::npos);
     assert(index.report.find("Direct Play games linked: 0")!=std::string::npos);
+    fs::remove_all(volume/"NexusLibrary"); fs::remove(volume/"Nexus-library.nxi");
+    UsbImportScan scan; scan.complete=true;std::atomic_bool cancel{};
+    scan.titles.push_back({{item.family},UsbImportStatus::Ready,"Test title","/registered/test.cnmt.nca"});
+    assert(nexus::directplay::Parse(body,family,request));
+    assert(!RememberLinkedSource(item.family,request.files.front().path));
+    std::map<u64,std::string> names{{item.family,"Test title"}};
+    assert(!SaveAutomaticLibrary(scan,cancel,names) && writes==1);
+    assert(!SaveAutomaticLibrary(scan,cancel,names) && writes==1);
+    scan.titles.push_back({{0x0100000000034000},UsbImportStatus::Ready,"Other game","/registered/other.cnmt.nca"});
+    cancel=true;assert(SaveAutomaticLibrary(scan,cancel,names) && writes==1);cancel=false;
+    assert(!SaveAutomaticLibrary(scan,cancel,names) && writes==2);
+    Index automatic;assert(!ReadIndex(automatic) && automatic.games.size()==2);
+    assert(automatic.games.at(item.family).paths.contains(request.files.front().path));
+    assert(automatic.games.at(item.family).name=="Test title");
+    fs::remove(volume/request.files.front().path.substr(1));
+    Index removed;assert(!ReadIndex(removed) && removed.games.at(item.family).paths.empty());
+    for(auto& e:fs::directory_iterator(volume/"NexusLibrary/automatic")){std::ofstream(e.path(),std::ios::app)<<"bad";break;}
+    Index damaged;assert(!ReadIndex(damaged) && damaged.damaged==1 && damaged.games.size()==1);
     return 0;
 }
 ''')
     test = root / "test"
     subprocess.run(["g++","-std=c++20","-O2","-I",str(inc),"-I",str(app/"sphaira/include"),
-                    str(app/"sphaira/source/nexus/pc_direct_play.cpp"),str(main),"-lcrypto","-o",str(test)],check=True)
+                    str(app/"sphaira/source/nexus/pc_direct_play.cpp"),str(app/"sphaira/source/nexus/automatic_library.cpp"),str(main),"-lcrypto","-o",str(test)],check=True)
     # The failure and retry tests change receipt filenames. Isolate them from the supplied fixture.
     scratch=root/"usb";scratch.mkdir()
     for folder in ("Games","NexusLibrary","nexus/pc-import/v1/direct-play"):

@@ -2,6 +2,7 @@
 #include "nexus/usb_library_startup.hpp"
 #include "nexus/library_exchange.hpp"
 #include "nexus/usb_import.hpp"
+#include "nexus/usb_ticket_prepare.hpp"
 #include "nexus/pc_direct_play.hpp"
 #include "nexus/game_cleanup.hpp"
 #include "nexus/hats.hpp"
@@ -57,7 +58,7 @@ void DetectPcInstalls(void*) {
         if (!status.Available() || Stopped()) return {};
         // PC Manager 0.1.x keeps this empty session file even for packages with
         // multiple titles, no ticket or no display-name hint. A newly discovered
-        // drive is scanned read-only; only the foreground import writes records.
+        // drive can receive backup files. HOME registration runs in the foreground.
         nexus::Info session{};
         const auto session_rc=usb.Stat(status.generation,"/nexus/pc-import/v1/session.lock",session);
         const bool pc_drive=R_SUCCEEDED(session_rc)&&!session.directory&&!session.size;
@@ -89,6 +90,7 @@ void DetectPcInstalls(void*) {
         auto scan = std::make_shared<UsbImportScan>();
         if (R_FAILED(ScanUsbImports(nullptr,*scan,status.generation,&detection.cancel,false)) || !scan->complete || Stopped()) return {};
         nexus::Log("pc-library-boot-map",exchange::SaveBootMap(*scan,detection.cancel));
+        if(!Stopped())nexus::Log("usb-library-ticket-backup",BackupBootTickets(*scan,detection.cancel));
         if(!pc_drive||Stopped())return {};
         SelectNewFamilies(*scan);
         return scan->titles.empty() ? nullptr : scan;

@@ -49,6 +49,7 @@ struct Nca{int content_id{7};};
 struct Destination{int ensured{},routed{};Result error{};Result EnsureRegistered(int id,u64 size){assert(id==7&&size==4096);++ensured;return error;}Result Verify(int,int,u64){++routed;return error;}};
 struct Yati {
  std::string linked_package;
+ bool normalUsb{};bool NormalUsbInstall() const{return normalUsb;}
  bool reuse_existing_usb_only{true},defer_reuse_publication{true};u64 usb_generation{10};int cs{};
  struct Diagnostic{std::string text;} diag;Diagnostic* diagnostic=&diag;
  Destination dest;Destination* destination=&dest;
@@ -66,7 +67,13 @@ int main(){Yati y;std::vector<TikCollection> tickets{{{7}}};
  es::error=70;y.diag.text.clear();assert(y.CheckReuseTicket({{7}},{})==70&&y.diag.text.empty());es::error=0;
  es::common={{7}};es::short_list=true;assert(y.CheckReuseTicket({{7}},{})==nexus::Invalid);es::short_list=false;
  es::changed=true;assert(y.CheckReuseTicket({{7}},{})==nexus::Invalid);es::changed=false;
- y.reuse_existing_usb_only=false;assert(y.CheckReuseTicket({{7}},tickets)==56);y.reuse_existing_usb_only=true;
+ y.reuse_existing_usb_only=false;assert(y.CheckReuseTicket({{7}},tickets)==56);
+ y.normalUsb=true;es::common={{7}};assert(y.CheckReuseTicket({{7}},{})==0);
+ assert(y.CheckReuseTicket({{8}},{})==Result_YatiTicketNotFound);
+ es::common.clear();es::personal={{7}};assert(y.CheckReuseTicket({{7}},{})==0);
+ es::personal.clear();assert(y.CheckReuseTicket({{7}},tickets)==0);
+ es::error=70;assert(y.CheckReuseTicket({{7}},{})==70);es::error=0;
+ y.normalUsb=false;y.reuse_existing_usb_only=true;
  assert(!y.Finish({},4096)&&!y.dest.ensured&&!y.dest.routed);
  y.defer_reuse_publication=false;assert(!y.Finish({},4096)&&y.dest.ensured==1&&!y.dest.routed);
  for(int failure=0;failure<4;++failure){

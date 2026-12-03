@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/library_exchange.hpp"
+#include "nexus/automatic_library.hpp"
 #include "nexus/pc_direct_play.hpp"
 #include "nexus/shared_library_format.hpp"
 #include "nexus/mod_contents.hpp"
+#include "nexus/usb_mod_index.hpp"
 #include <sys/stat.h>
 #include "nexus/paired_removal.hpp"
 #include "nexus/port_manager.hpp"
@@ -142,7 +144,7 @@ Result SaveBootMap(const UsbImportScan& scan,const std::atomic_bool& cancel){
     R_TRY(ReadSlot(usb,scan.generation,SlotA,a,ea));R_TRY(ReadSlot(usb,scan.generation,SlotB,b,eb));
     const auto& newest=a.serial>=b.serial?a:b;
     sha256CalculateHash(next.hash.data(),text.data(),text.size());
-    if(newest.serial&&newest.hash==next.hash)return 0;
+    if(newest.serial&&newest.hash==next.hash)return SaveAutomaticLibrary(scan,cancel,names_by_id);
     R_UNLESS(!cancel.load()&&newest.serial<UINT64_MAX,nexus::Unavailable);
     const bool first=a.serial<=b.serial;const auto* dest=first?SlotA:SlotB;
     if(!(first?ea:eb))R_TRY(usb.CreateFile(scan.generation,dest,sizeof(Header)+text.size()));
@@ -151,7 +153,8 @@ Result SaveBootMap(const UsbImportScan& scan,const std::atomic_bool& cancel){
     memcpy(next.magic,"NXMAP001",8);next.size=text.size();next.serial=newest.serial+1;
     R_TRY(usb.Write(scan.generation,dest,0,&next,sizeof(next)));R_TRY(usb.Flush(scan.generation));
     Header saved{};bool exists{};R_TRY(ReadSlot(usb,scan.generation,dest,saved,exists));
-    R_UNLESS(exists&&saved.serial==next.serial&&saved.hash==next.hash,nexus::Invalid);return 0;
+    R_UNLESS(exists&&saved.serial==next.serial&&saved.hash==next.hash,nexus::Invalid);
+    return SaveAutomaticLibrary(scan,cancel,names_by_id);
 }
 Result SaveModContents(ui::ProgressBox* p,u64 gen){
     modcontents::Listing list;
@@ -164,7 +167,13 @@ Result PrepareConnection(ui::ProgressBox* p,u64 gen,const std::string& ticket_re
     mod_games.clear();session.clear();offered.clear();offered_nros.clear();std::string nro_choices;std::array<u8,16> token{};randomGet(token.data(),token.size());
     const auto id=Hex(token.data(),token.size());std::string out="NXREMOTE1\t"+id+"\n";
     out+="notice\tWi-Fi installs to SD card and system memory available\nnotice\tMods contents listing available\nnotice\tPaired SD and USB browsers available\nnotice\tBrowser deletion available\nnotice\tPaired cleanup available\nnotice\tPaired game saves available\nnotice\tSave file listings available\n";
-    if(gen)out+="notice\tDirect Play uploads available\nnotice\tShared USB libraries and game mods available\n";
+    if(gen){
+        out+="notice\tDirect Play uploads available\nnotice\tShared USB libraries and game mods available\n";
+        nexus::Client usb;
+        nexus::Status status{};
+        if(R_SUCCEEDED(usb.Query(status)) && status.Available() && status.generation==gen && (status.reserved&nexus_mod::CompactCapability))
+            out+="notice\tLarge USB mod indexes available\n";
+    }
     if(!ticket_result.empty())out+="notice\tTicket cleanup: "+Field(ticket_result)+"\n";
     ArtworkPages artwork(id);
     out+="volume\tinstall-usb\t"+Field(nexus::transfer::VolumeName(nexus::transfer::Use::InstallUsb))+"\n";

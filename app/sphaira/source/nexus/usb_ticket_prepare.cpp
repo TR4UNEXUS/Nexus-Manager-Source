@@ -49,11 +49,12 @@ struct Session {
     ui::ProgressBox* progress;
     u64 generation;
     nexus::Client usb;
+    const std::atomic_bool* cancel{};
     bool es_open{};
     std::set<Rights> common,personal;
     Session(ui::ProgressBox* p,u64 gen):progress(p),generation(gen){}
     ~Session(){if(es_open)es::Exit();}
-    Result Check(){R_UNLESS(nexus::lifecycle::CanPoll()&&nexus::transfer::Active()==nexus::transfer::Mode::Off,nexus::Unavailable);R_TRY(progress->ShouldExitResult());R_TRY(nexus::CheckUsbMutationAllowed());return usb.Check(generation);}
+    Result Check(){R_UNLESS(nexus::lifecycle::CanPoll()&&nexus::transfer::Active()==nexus::transfer::Mode::Off,nexus::Unavailable);if(cancel && cancel->load())return nexus::Unavailable;if(progress){R_TRY(progress->ShouldExitResult());}R_TRY(nexus::CheckUsbMutationAllowed());return usb.Check(generation);}
     Result Open(){
         R_TRY(Check());R_TRY(es::Initialize());es_open=true;
         for(bool personalised:{false,true}){
@@ -118,6 +119,35 @@ std::string UsbTicketPreparePreview(const UsbTicketPreparePlan& plan){
     size_t ready{},already{},backup{},skipped{};
     for(const auto& row:plan.titles)switch(row.status){case UsbTicketPrepareStatus::Ready:++ready;break;case UsbTicketPrepareStatus::AlreadyPrepared:++already;break;case UsbTicketPrepareStatus::NeedsBackup:++backup;break;case UsbTicketPrepareStatus::Incomplete:++skipped;break;}
     return std::to_string(ready)+" titles ready to prepare; "_nx+std::to_string(already)+" already prepared; "_nx+std::to_string(backup)+" need the original backup; "_nx+std::to_string(skipped)+" skipped.\n\n"+std::to_string(plan.tickets_to_save)+" small ticket/certificate copies will be saved on USB. Game files and saves will not be copied.\n\nUse the drive with another SD card or emuMMC/sysMMC on this same Switch, then choose Use games from this USB."_nx;
+}
+Result BackupBootTickets(const UsbImportScan& scan,const std::atomic_bool& cancel){
+    R_UNLESS(scan.complete && scan.generation && !cancel.load(),nexus::Unavailable);
+    std::map<Rights,FsRightsId> needed;
+    for(const auto& title:scan.titles){
+        if(title.status==UsbImportStatus::Incomplete || title.meta_path.empty())continue;
+        for(const auto& id:title.required_tickets) if(es::IsRightsIdValid(id))needed.emplace(Id(id),id);
+    }
+    if(needed.empty())return 0;
+    Session session(nullptr,scan.generation);
+    session.cancel=&cancel;
+    R_TRY(session.Open());
+    Result first_error{};
+    for(const auto& [key,id]:needed){
+        R_TRY(session.Check());
+        if(!session.common.contains(key))continue;
+        UsbTicketPair pair;
+        auto rc=LoadUsbTicketPair(scan.generation,id,pair);
+        if(rc==MissingUsbTicket){
+            rc=OriginalCommon(id,pair);
+            if(R_SUCCEEDED(rc)){
+                R_TRY(session.Check());
+                rc=SaveUsbTicketPair(scan.generation,id,pair.ticket,pair.certificate);
+            }
+        }
+        if(R_FAILED(rc) && R_SUCCEEDED(first_error))first_error=rc;
+    }
+    R_TRY(session.Check());
+    return first_error;
 }
 Result PlanUsbTicketPreparation(ui::ProgressBox* progress,const UsbImportScan& scan,UsbTicketPreparePlan& plan){
     plan={};R_UNLESS(progress&&scan.complete&&scan.generation&&scan.titles.size()<=4096,nexus::Invalid);Session session(progress,scan.generation);R_TRY(session.Open());

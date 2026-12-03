@@ -31,6 +31,7 @@ struct UsbTicketPrepareResult {
     Result result{};
     std::string detail,report_path;
 };
+Result BackupBootTickets(const UsbImportScan&,const std::atomic_bool&);
 // Reuses the guided workflow's completed read-only scan. No writes or ticket
 // imports. Only exact common ticket/certificate exports from ES are supported.
 Result PlanUsbTicketPreparation(ui::ProgressBox*,const UsbImportScan&,UsbTicketPreparePlan&);

@@ -76,18 +76,26 @@ bool NewVerified(IO& io,bool usb,const std::string& path,const Bytes& b){
     return read==b||io.Fail("Write verification failed: "_nx+path);
 }
 struct Node {std::string name,path;size_t parent{};uint32_t off{};uint64_t size{},data{};std::vector<size_t> dirs,files;};
-bool Walk(IO& io,const std::string& root,const std::string& rel,size_t parent,unsigned depth,std::vector<Node>& dirs,std::vector<Node>& files){
-    if(depth>24||dirs.size()>=2048)return io.Fail("Mod exceeds 24 directory levels / 2048 directories."_nx);
-    const auto id=dirs.size();dirs.push_back({rel.empty()?"":rel.substr(rel.find_last_of('/')+1),rel,parent});
+bool Walk(IO& io,const std::string& root,const std::string& rel,size_t parent,unsigned depth,std::vector<Node>& dirs,std::vector<Node>& files,size_t& index_bytes){
+    if(depth>24)return io.Fail("Mod folders are nested too deeply."_nx);
+    const std::string dirname=rel.empty()?"":rel.substr(rel.find_last_of('/')+1);
+    index_bytes+=24+Align(dirname.size(),4);
+    if(index_bytes>nexus_mod::MaxIndex)return io.Fail("The list of USB mod paths exceeds the firmware index memory budget."_nx);
+    const auto id=dirs.size();dirs.push_back({dirname,rel,parent});
     std::vector<Entry> es;if(!io.Check()||!io.List(rel.empty()?root:Join(root,rel),es))return false;
     std::sort(es.begin(),es.end(),[](auto& a,auto& b){return a.name<b.name;});std::set<std::string> names;
     for(const auto& e:es){
         if(rel.empty()&&e.name==".nexus-mod-id")continue;
         const auto p=rel.empty()?e.name:Join(rel,e.name);
         if(!Name(e.name)||!Path(p)||root.size()+1+p.size()>=768||!names.insert(Lower(e.name)).second)return io.Fail("Invalid, duplicate or overlong USB mod path: "_nx+p);
-        if(!e.directory){if(files.size()>=nexus_mod::MaxFiles||e.size>INT64_MAX)return io.Fail("Mod exceeds the 1536-file/size limit."_nx);dirs[id].files.push_back(files.size());files.push_back({e.name,p,id,0,e.size});}
+        if(!e.directory){
+            index_bytes+=4+nexus_mod::CompactRecordSize(p.size())+32+Align(e.name.size(),4);
+            if(index_bytes>nexus_mod::MaxIndex)return io.Fail("The list of USB mod paths exceeds the firmware index memory budget."_nx);
+            if(e.size>INT64_MAX)return io.Fail("The USB file size is too large."_nx);
+            dirs[id].files.push_back(files.size());files.push_back({e.name,p,id,0,e.size});
+        }
     }
-    for(const auto& e:es)if(e.directory){dirs[id].dirs.push_back(dirs.size());if(!Walk(io,root,rel.empty()?e.name:Join(rel,e.name),id,depth+1,dirs,files))return false;}
+    for(const auto& e:es)if(e.directory){dirs[id].dirs.push_back(dirs.size());if(!Walk(io,root,rel.empty()?e.name:Join(rel,e.name),id,depth+1,dirs,files,index_bytes))return false;}
     return true;
 }
 }
@@ -107,25 +115,42 @@ std::string ToolboxName(const Bytes& json,const std::string& folder_id){
 }
 bool BuildIndex(IO& io,const std::string& root,const std::string& title,const Bytes& token,Bytes& result,uint64_t& total,size_t& count){
     uint64_t tid;if(!Title(title,&tid)||!Path(root,true)||token.size()!=16)return io.Fail("Invalid title/root/marker."_nx);
-    std::vector<Node> dirs,files;if(!Walk(io,root,"",0,0,dirs,files))return false;if(files.empty())return io.Fail("RomFS has no files."_nx);
+    size_t index_bytes=nexus_mod::HeaderSize+104;
+    std::vector<Node> dirs,files;if(!Walk(io,root,"",0,0,dirs,files,index_bytes))return false;if(files.empty())return io.Fail("RomFS has no files."_nx);
     std::vector<size_t> order;for(size_t i=0;i<files.size();++i)order.push_back(i);
     std::sort(order.begin(),order.end(),[&](auto a,auto b){return files[a].path<files[b].path;});
     uint32_t ds=0,fs=0;for(auto& d:dirs){d.off=ds;ds+=24+Align(d.name.size(),4);}for(auto i:order){files[i].off=fs;fs+=32+Align(files[i].name.size(),4);}
-    const uint64_t dh=80,dt=92,fh=dt+ds,ft=fh+12,ms=ft+fs,dat=Align(ms,512);
-    if(640+544*files.size()+ms>MiB)return io.Fail("Mod index exceeds 1 MiB."_nx);
-    Bytes m(ms);uint64_t hdr[]={80,dh,12,dt,ds,fh,12,ft,fs,dat};memcpy(m.data(),hdr,80);
-    uint32_t db[3]={UINT32_MAX,UINT32_MAX,UINT32_MAX},fb[3]={UINT32_MAX,UINT32_MAX,UINT32_MAX};
-    result.assign(640+544*files.size()+ms,0);uint64_t end=dat;total=0;count=files.size();size_t ri=0;
-    for(auto i:order){auto& f=files[i];end=Align(end,16);if(f.size>uint64_t(INT64_MAX)-end)return io.Fail("RomFS size overflow."_nx);f.data=end-dat;auto at=640+544*ri++;W64(result,at,end);W64(result,at+8,f.size);W32(result,at+16,f.path.size());memcpy(result.data()+at+24,f.path.data(),f.path.size());end+=f.size;total+=f.size;}
-    for(size_t i=0;i<dirs.size();++i){auto& d=dirs[i];const auto par=dirs[d.parent].off;uint32_t sibling=UINT32_MAX;
-        if(i){const auto& sibs=dirs[d.parent].dirs;auto j=std::find(sibs.begin(),sibs.end(),i);if(++j!=sibs.end())sibling=dirs[*j].off;}
-        const auto bucket=HashName(par,d.name)%3;uint32_t h[]={par,sibling,d.dirs.empty()?UINT32_MAX:dirs[d.dirs[0]].off,d.files.empty()?UINT32_MAX:files[d.files[0]].off,db[bucket],uint32_t(d.name.size())};
+    const size_t legacy_bytes=nexus_mod::HeaderSize+nexus_mod::RecordSize*files.size()+104+ds+fs;
+    const bool compact=files.size()>nexus_mod::LegacyFiles || dirs.size()>2048 || legacy_bytes>nexus_mod::MaxIndex;
+    if(compact && !io.compact_index)return io.Fail("Update Nexus USB firmware to register this large USB mod."_nx);
+    // Add hash buckets when space permits to keep large RomFS lookups short.
+    size_t spare=compact?(nexus_mod::MaxIndex-index_bytes)/4:0;
+    size_t extraDirs=std::min(spare,dirs.size()/4);
+    size_t extraFiles=std::min(spare-extraDirs,files.size()/4);
+    index_bytes+=4*(extraDirs+extraFiles);
+    std::vector<uint32_t> db(3+extraDirs,UINT32_MAX),fb(3+extraFiles,UINT32_MAX);
+    const uint64_t dh=80,dt=dh+db.size()*4,fh=dt+ds,ft=fh+fb.size()*4,ms=ft+fs,dat=Align(ms,512);
+    Bytes m(ms);uint64_t hdr[]={80,dh,db.size()*4,dt,ds,fh,fb.size()*4,ft,fs,dat};memcpy(m.data(),hdr,80);
+    result.assign(compact?index_bytes:legacy_bytes,0);
+    size_t next=nexus_mod::HeaderSize+(compact?files.size()*4:0);
+    uint64_t end=dat;total=0;count=files.size();size_t ri=0;
+    for(auto i:order){auto& f=files[i];end=Align(end,16);if(end>INT64_MAX || f.size>uint64_t(INT64_MAX)-end)return io.Fail("RomFS size overflow."_nx);f.data=end-dat;const auto at=next;
+        if(compact){
+            W32(result,nexus_mod::HeaderSize+4*ri,at-nexus_mod::HeaderSize);
+            W32(result,at+20,f.off);
+            next+=nexus_mod::CompactRecordSize(f.path.size());
+        }else next+=nexus_mod::RecordSize;
+        ++ri;W64(result,at,end);W64(result,at+8,f.size);W32(result,at+16,f.path.size());memcpy(result.data()+at+24,f.path.data(),f.path.size());end+=f.size;total+=f.size;}
+    std::vector<uint32_t> siblings(dirs.size(),UINT32_MAX);
+    for(const auto& parent:dirs)for(size_t j=1;j<parent.dirs.size();++j)siblings[parent.dirs[j-1]]=dirs[parent.dirs[j]].off;
+    for(size_t i=0;i<dirs.size();++i){auto& d=dirs[i];const auto par=dirs[d.parent].off;const auto sibling=siblings[i];
+        const auto bucket=HashName(par,d.name)%db.size();uint32_t h[]={par,sibling,d.dirs.empty()?UINT32_MAX:dirs[d.dirs[0]].off,d.files.empty()?UINT32_MAX:files[d.files[0]].off,db[bucket],uint32_t(d.name.size())};
         memcpy(m.data()+dt+d.off,h,24);memcpy(m.data()+dt+d.off+24,d.name.data(),d.name.size());db[bucket]=d.off;
-        for(size_t j=0;j<d.files.size();++j){const auto& f=files[d.files[j]];const auto b=HashName(d.off,f.name)%3,at=uint32_t(ft+f.off);
+        for(size_t j=0;j<d.files.size();++j){const auto& f=files[d.files[j]];const auto b=HashName(d.off,f.name)%fb.size();const auto at=uint32_t(ft+f.off);
             W32(m,at,d.off);W32(m,at+4,j+1<d.files.size()?files[d.files[j+1]].off:UINT32_MAX);W64(m,at+8,f.data);W64(m,at+16,f.size);W32(m,at+24,fb[b]);W32(m,at+28,f.name.size());memcpy(m.data()+at+32,f.name.data(),f.name.size());fb[b]=f.off;
         }
     }
-    memcpy(m.data()+dh,db,12);memcpy(m.data()+fh,fb,12);memcpy(result.data(),"NXUMOD1",7);W32(result,8,1);W32(result,12,640);W64(result,16,tid);W64(result,24,end);W32(result,32,ms);W32(result,36,count);W32(result,40,root.size());memcpy(result.data()+48,token.data(),16);memcpy(result.data()+128,root.data(),root.size());memcpy(result.data()+640+544*count,m.data(),m.size());
+    memcpy(m.data()+dh,db.data(),db.size()*4);memcpy(m.data()+fh,fb.data(),fb.size()*4);memcpy(result.data(),compact?"NXUMOD2":"NXUMOD1",7);W32(result,8,compact?2:1);W32(result,12,640);W64(result,16,tid);W64(result,24,end);W32(result,32,ms);W32(result,36,count);W32(result,40,root.size());memcpy(result.data()+48,token.data(),16);memcpy(result.data()+128,root.data(),root.size());memcpy(result.data()+next,m.data(),m.size());
     nexus_mod::View view;return nexus_mod::Parse(&view,result.data(),result.size(),tid)||io.Fail("Generated index failed the firmware validator."_nx);
 }
 bool HasPending(IO& io,bool& pending){Info s;if(!io.Stat(false,Pending,s))return false;pending=s.exists;return true;}

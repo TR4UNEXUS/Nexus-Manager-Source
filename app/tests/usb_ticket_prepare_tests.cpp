@@ -6,6 +6,13 @@ UsbTicketPair Original(unsigned id){UsbTicketPair p;es::TicketData d{RightsFor(i
 UsbImportTitle Row(unsigned title,unsigned right,u32 version=1,UsbImportStatus status=UsbImportStatus::AlreadyRegistered){UsbImportTitle r;r.record.key={0x0100000000000000ULL+title,version,0x80,0};r.record.application_id=r.record.key.id;r.record.installed_meta={u8(title),u8(right),u8(version)};r.record.content.push_back({{},true});r.name="Title "+std::to_string(title);r.meta_path="/registered/00/"+std::to_string(title)+"-"+std::to_string(version)+".nca";r.status=status;if(right)r.required_tickets.push_back(RightsFor(right));return r;}
 UsbTicketPreparePlan Plan(ui::ProgressBox& p){UsbTicketPreparePlan plan;assert(PlanUsbTicketPreparation(&p,scan_current,plan)==0);assert(plan.complete);assert(archive_writes==0&&save_attempts==0&&scan_calls==0);assert(es_sessions==0);return plan;}
 int main(){
+ std::atomic_bool cancel{};
+ Reset();Original(1);personal.insert(2);scan_current.titles={Row(1,1),Row(2,1),Row(3,2)};
+ assert(!BackupBootTickets(scan_current,cancel)&&archive_writes==1&&export_reads==1);
+ assert(!BackupBootTickets(scan_current,cancel)&&archive_writes==1&&export_reads==1);
+ Original(3);scan_current.titles.push_back(Row(4,3));cancel=true;
+ assert(BackupBootTickets(scan_current,cancel)&&archive_writes==1);cancel=false;
+ assert(!BackupBootTickets(scan_current,cancel)&&archive_writes==2&&export_reads==2);
  ui::ProgressBox p;
  Reset();Original(1);scan_current.titles={Row(1,1)};auto plan=Plan(p);assert(plan.tickets_to_save==1&&plan.titles[0].status==UsbTicketPrepareStatus::Ready);UsbTicketPrepareResult result;assert(PrepareUsbTickets(&p,plan,result)==0);assert(result.prepared==1&&result.saved==1&&archive_writes==1&&export_reads==2&&scan_calls==1&&es_sessions==0);assert(!result.report_path.empty());assert(result.entries[0].find("Prepared:")==0);
  // Existing archives (including personal originals) need no ES extraction.

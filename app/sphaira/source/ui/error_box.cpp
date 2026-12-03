@@ -213,7 +213,7 @@ const char* SimpleReason(Result code) {
     case Result_NspInvalidHeader: case Result_XciInvalidHeader: case Result_NspBadMagic: case Result_XciBadMagic: return "This install file is incomplete or is not a supported package. Check the original file before retrying."_nx;
     case Result_NroBadMagic: case Result_NroBadSize: return "This homebrew app file is incomplete or is not a supported NRO. Check the original file before retrying."_nx;
     case Result_YatiInvalidNcaSha256: return "Game data is incomplete, has an unexpected size, or differs from the bytes expected for this operation. Check the install details for the affected file."_nx;
-    case Result_NcaFailedNcaHeaderHashVerify: return "The game content header failed its signature check."_nx;
+    case Result_NcaFailedNcaHeaderHashVerify: return "The game content header failed its signature check. For a normal install of a package you trust, open Install games, enable Allow modified game headers and retry."_nx;
     case Result_KeyMissingNcaKeyArea: case Result_KeyMissingTitleKek: case Result_KeyMissingMasterKey: return "The app is missing information needed to read this content. Check your private setup and original game installation. Never share keys in a support log."_nx;
     default: return nullptr;
     }

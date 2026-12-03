@@ -1,4 +1,5 @@
 #include "nexus/shared_library_format.hpp"
+#include "nexus/automatic_library.hpp"
 #include "nexus/usb_import.hpp"
 #include "nexus/pc_direct_play.hpp"
 #include "nexus/manager.hpp"
@@ -14,6 +15,7 @@ namespace sphaira::nexusapp {
 namespace {
 struct Index {
     u64 generation{};
+    size_t damaged{};
     nexus::sharedlibrary::Games games;
     std::string file,report;
 };
@@ -31,8 +33,20 @@ Result ReadIndex(Index& index){
     }
     auto path=index.file.empty()?std::string("/Nexus-library.nxi"):"/NexusLibrary/"+index.file;
     nexus::Info info{};
-    index.report="No shared library index was found. In Nexus Manager for PC, connect the first Switch and choose Export USB library."_nx;
-    R_TRY(usb.Stat(status.generation,path,info));
+    index.report="The USB library catalogue could not be read."_nx;
+    const auto manual=usb.Stat(status.generation,path,info);
+    if(index.file.empty() && Absent(manual)){
+        R_TRY(ReadAutomaticLibrary(status.generation,index.games,index.damaged));
+        index.report="No USB library index was found. Open Manager from HOME on the original Switch with this drive connected, then try again."_nx;
+        if(index.games.empty() && index.damaged){
+            index.report="The USB library index is damaged. Open Manager on the original Switch or import from a PC library export."_nx;
+            return nexus::Invalid;
+        }
+        R_UNLESS(!index.games.empty(),manual);
+        index.file="/NexusLibrary/automatic";
+        return usb.Check(status.generation);
+    }
+    R_TRY(manual);
     index.report="The library index is incomplete or unreadable. Export it again from the first Switch."_nx;
     R_UNLESS(!info.directory&&info.size>0&&info.size<=nexus::sharedlibrary::MaxIndex,nexus::Invalid);
     std::string bytes(info.size,'\0');u64 got{};
@@ -43,6 +57,7 @@ Result ReadIndex(Index& index){
         char prefix[9];snprintf(prefix,sizeof(prefix),"%02x%02x%02x%02x",digest[0],digest[1],digest[2],digest[3]);
         R_UNLESS(index.file.substr(16,8)==prefix,nexus::Invalid);
     }
+    R_TRY(ReadAutomaticLibrary(status.generation,index.games,index.damaged));
     index.file=path;return usb.Check(status.generation);
 }
 Result ImportIndex(ui::ProgressBox* p,Index& index){
@@ -122,6 +137,7 @@ void DisplaySharedUsbLibrary(){
             if(!usb){App::Push<ui::OptionBox>("This index contains no games identified on USB."_nx,"Close"_nx,[](auto){});return;}
             std::string prompt="USB games in this index: "_nx+std::to_string(usb)+"\n"+index->file+
                 "\n\nAdd the games available on this drive to HOME? Games that need a ticket for this Switch will be listed."_nx;
+            if(index->damaged)prompt+="\nUnreadable backup entries skipped: "_nx+std::to_string(index->damaged);
             App::Push<ui::OptionBox>(prompt,"Cancel"_nx,"Add to HOME"_nx,0,[index](auto choice){
                 if(!choice||*choice!=1)return;
                 index->report.clear();

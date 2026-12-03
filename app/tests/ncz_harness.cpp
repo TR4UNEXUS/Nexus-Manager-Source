@@ -32,12 +32,15 @@ struct Header{u8 signature[512];u32 magic;u8 distribution_type,content_type,keyg
     u8 GetKeyGeneration()const{return keygen;}};
 static_assert(sizeof(Header)==0xc00);
 Result DecryptHeader(const void* p,const keys::Keys& k,Header& h){crypto::cryptoAes128Xts(p,&h,k.header_key,0,512,sizeof(h),false);return h.magic==0x3341434e?0:80;}
-Result VerifyFixedKey(const Header&){return 0;}
+// Generated headers have no publisher signature. Simulate the verifier response
+// so the production reader can be exercised with either saved preference.
+constexpr Result FixtureSignatureInvalid=89;
+Result VerifyFixedKey(const Header&){return FixtureSignatureInvalid;}
 Result EncryptKeak(const keys::Keys&,Header&,u8){return 0;}
 Result DecryptKeak(const keys::Keys&,Header&){return 0;}
 }
 struct Ticket{std::vector<u8> ticket;bool required;};
-Ticket* GetTicketCollection(const nca::Header&,std::vector<Ticket>&){return nullptr;}
+Ticket* GetTicketCollection(const nca::Header&,std::span<Ticket>){return nullptr;}
 Result HasRequiredTicket(const nca::Header&,Ticket*){return 0;}
 namespace es {Result GetTitleKeyDecrypted(const std::vector<u8>&,const FsRightsId&,u8,const keys::Keys&,keys::KeyEntry&){return 0;}}
 namespace ncz {
@@ -86,6 +89,8 @@ struct Yati{
     HarnessSource* source{};HarnessDestination* destination{};
     struct Config{bool skip_nca_hash_verify=false,skip_rsa_header_fixed_key_verify=true,ignore_distribution_bit=true,convert_to_standard_crypto=false,lower_master_key=false;}config;
     Result readFuncInternal(ThreadData*);Result decompressFuncInternal(ThreadData*);
+    bool NormalUsbInstall() const {return true;}
+    Result CheckReuseTicket(const nca::Header& h,std::span<Ticket> tickets){return HasRequiredTicket(h,GetTicketCollection(h,tickets));}
 };
 // READ_PRODUCTION
 // NCZ_PRODUCTION

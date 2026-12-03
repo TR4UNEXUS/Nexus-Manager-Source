@@ -43,6 +43,15 @@ bool Run(const Bytes& source,const Bytes& expected,const u8* key,size_t chunk,bo
 int main(){
     u8 key[32];for(unsigned i=0;i<32;++i)key[i]=i+11;
     const auto raw=Original(key);Bytes expected;const auto compressed=Compress(raw,false,expected);
+    for(const Bytes* package:{&raw,&compressed}){
+        Yati strict;memcpy(strict.keys.header_key,key,32);strict.config.skip_rsa_header_fixed_key_verify=false;
+        ThreadData t;t.entry.size=package->size();t.write_size=package->size();
+        HarnessSource input{package->data(),package->size(),65536};HarnessDestination dest;
+        strict.source=&input;strict.destination=&dest;t.yati=&strict;
+        assert(!strict.readFuncInternal(&t));
+        assert(strict.decompressFuncInternal(&t)==nca::FixtureSignatureInvalid);
+        assert(t.output.empty());
+    }
     for(const auto chunk:{size_t(65536),size_t(1024*1024),size_t(4*1024*1024)}){assert(Run(raw,raw,key,chunk));assert(Run(compressed,expected,key,chunk));}
     const auto encrypted=Compress(raw,true,expected);assert(Run(encrypted,expected,key,1024*1024));
     const auto card=Original(key,true);assert(Run(card,card,key,1024*1024,true));

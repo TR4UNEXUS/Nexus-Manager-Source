@@ -211,7 +211,9 @@ void Menu::OpenInstallSources(){
         sources.Add<SidebarEntryCallback>("Direct NSP Link"_nx,[this]{OpenDirectNsp();},true,
             "Link NSPs or game folders on USB, including updates and DLC. Each game gets its own HOME icon and plays from USB."_nx);
         sources.Add<SidebarEntryCallback>("Import shared USB library"_nx,[]{nexusapp::DisplaySharedUsbLibrary();},true,
-            "Add games from another Switch using the index on your shared USB drive."_nx);
+            "Open Manager from HOME with the drive connected to back up its library. Import it here to add your USB games. Some games need their original permissions on this Switch."_nx);
+        sources.Add<SidebarEntryBool>("Allow modified game headers"_nx,App::GetApp()->m_skip_rsa_header_fixed_key_verify,
+            "Accept an invalid NCA header signature during a normal install, including installs sent from a PC. USB installs still check the game data."_nx);
     });
 }
 void Menu::OpenDirectNsp(){

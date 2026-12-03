@@ -6,7 +6,9 @@
 #include <algorithm>
 
 namespace nexus_mod {
-constexpr size_t HeaderSize=640, RecordSize=544, MaxIndex=1024*1024, MaxFiles=1536;
+constexpr size_t HeaderSize=640, RecordSize=544, MaxIndex=1024*1024, LegacyFiles=1536;
+constexpr uint8_t CompactCapability=0x10;
+inline size_t CompactRecordSize(size_t path_length){return (24+path_length+1+3)&~size_t(3);}
 constexpr uint32_t Empty=0xffffffff;
 inline uint32_t U32(const void *p){uint32_t v;std::memcpy(&v,p,4);return v;}
 inline uint64_t U64(const void *p){uint64_t v;std::memcpy(&v,p,8);return v;}
@@ -26,11 +28,15 @@ inline bool Path(const char *p,size_t n,bool absolute){
 struct View {
     const uint8_t *bytes{},*meta{};size_t size{};uint32_t count{},meta_size{};
     uint64_t total{},data_offset{};const char *root{};
-    const uint8_t *Record(size_t i) const{return bytes+HeaderSize+i*RecordSize;}
+    bool compact{};
+    const uint8_t *Record(size_t i) const {
+        const auto *table=bytes+HeaderSize;
+        return table+(compact?U32(table+4*i):i*RecordSize);
+    }
     const char *Name(size_t i) const{return reinterpret_cast<const char*>(Record(i)+24);}
 };
 class Validator {
-    const View &v;uint64_t dirs{},dir_size{},files{},file_size{};size_t seen_dirs{},seen_files{};
+    const View &v;uint64_t dirs{},dir_size{},files{},file_size{};size_t seen_dirs{},seen_files{},next_dir{};
     static bool Ordered(const uint8_t *previous,size_t old_size,const uint8_t *name,size_t size) {
         if(!previous)return true;
         const int cmp=std::memcmp(previous,name,std::min(old_size,size));
@@ -50,14 +56,22 @@ class Validator {
         return false;
     }
     bool Tree(uint32_t offset,uint32_t parent,char *path,size_t length,unsigned depth){
-        if(depth>24 || ++seen_dirs>2048 || !Entry(offset,true))return false;
+        if(depth>24 || offset>dir_size || dir_size-offset<24)return false;
+        if(v.compact){
+            if(offset!=next_dir)return false;
+            const uint64_t step=24+((uint64_t(U32(v.meta+dirs+offset+20))+3)&~uint64_t(3));
+            if(step>dir_size-offset)return false;
+            next_dir+=step;
+        }else if(seen_dirs>=2048 || !Entry(offset,true))return false;
+        ++seen_dirs;
         auto d=v.meta+dirs+offset;if(U32(d)!=parent)return false;
         uint32_t f=U32(d+12);
         const uint8_t *previous=nullptr;size_t previous_size=0;
         while(f!=Empty){
-            if(seen_files>=v.count || !Entry(f,false))return false;
+            if(seen_files>=v.count || f>file_size || file_size-f<32)return false;
+            if(!v.compact && !Entry(f,false))return false;
             auto e=v.meta+files+f;uint32_t n=U32(e+28);
-            if(U32(e)!=offset || !n || length+n>=511)return false;
+            if(U32(e)!=offset || !n || n>file_size-f-32 || n>=511-length)return false;
             std::memcpy(path+length,e+32,n);path[length+n]=0;
             if(!Path(reinterpret_cast<const char*>(e+32),n,false) || std::memchr(e+32,'/',n))return false;
             if(!Ordered(previous,previous_size,e+32,n))return false;
@@ -66,16 +80,17 @@ class Validator {
             while(lo<hi){size_t mid=(lo+hi)/2;if(std::strcmp(v.Name(mid),path)<0)lo=mid+1;else hi=mid;}
             if(lo==v.count)return false;
             auto r=v.Record(lo);
-            if(U32(r+16)!=length+n || std::memcmp(r+24,path,length+n) ||
+            if((v.compact && U32(r+20)!=f) || U32(r+16)!=length+n || std::memcmp(r+24,path,length+n) ||
                U64(e+16)!=U64(r+8) || U64(e+8)!=U64(r)-v.data_offset)return false;
             ++seen_files;f=U32(e+4);
         }
         uint32_t child=U32(d+8);size_t children=0;
         previous=nullptr;previous_size=0;
         while(child!=Empty){
-            if(++children>2048 || !Entry(child,true))return false;
+            if(child>dir_size || dir_size-child<24)return false;
+            if(v.compact ? child!=next_dir : ++children>2048 || !Entry(child,true))return false;
             auto e=v.meta+dirs+child;uint32_t n=U32(e+20);
-            if(!n || length+n+1>=511 || !Path(reinterpret_cast<const char*>(e+24),n,false) || std::memchr(e+24,'/',n))return false;
+            if(!n || n>dir_size-child-24 || n>=510-length || !Path(reinterpret_cast<const char*>(e+24),n,false) || std::memchr(e+24,'/',n))return false;
             if(!Ordered(previous,previous_size,e+24,n))return false;
             previous=e+24;previous_size=n;
             std::memcpy(path+length,e+24,n);path[length+n]='/';path[length+n+1]=0;
@@ -115,21 +130,38 @@ public:
 inline bool Parse(View *out,const void *data,size_t size,uint64_t title){
     if(size<HeaderSize || size>MaxIndex || !GameId(title))return false;
     auto b=static_cast<const uint8_t*>(data);
-    if(std::memcmp(b,"NXUMOD1\0",8) || U32(b+8)!=1 || U32(b+12)!=HeaderSize || U64(b+16)!=title)return false;
+    const bool compact=U32(b+8)==2 && std::memcmp(b,"NXUMOD2\0",8)==0;
+    if(!compact && (U32(b+8)!=1 || std::memcmp(b,"NXUMOD1\0",8)))return false;
+    if(U32(b+12)!=HeaderSize || U64(b+16)!=title)return false;
     uint32_t count=U32(b+36),meta=U32(b+32),root_len=U32(b+40);
-    if(!count || count>MaxFiles || HeaderSize+uint64_t(count)*RecordSize+meta!=size || root_len>=512 || b[128+root_len]!=0)return false;
+    if(!count || meta>size-HeaderSize || root_len>=512 || b[128+root_len]!=0)return false;
+    const size_t table_bytes=size-HeaderSize-meta;
+    if(compact ? uint64_t(count)*4>table_bytes : count>LegacyFiles || uint64_t(count)*RecordSize!=table_bytes)return false;
     const char *root=reinterpret_cast<const char*>(b+128);
     if(!Path(root,root_len,true))return false;
-    View v{b,b+HeaderSize+count*RecordSize,size,count,meta,U64(b+24),(uint64_t(meta)+511)&~uint64_t(511),root};
+    View v{b,b+size-meta,size,count,meta,U64(b+24),(uint64_t(meta)+511)&~uint64_t(511),root,compact};
+    size_t record_offset=compact?size_t(count)*4:0;
+    uint32_t native_offset=0;
     uint64_t end=v.data_offset;
     for(size_t i=0;i<count;++i){
+        if(compact && (U32(b+HeaderSize+i*4)!=record_offset || table_bytes-record_offset<25))return false;
         auto r=v.Record(i);uint64_t off=U64(r),n=U64(r+8);uint32_t len=U32(r+16);
+        if(compact){
+            if(len>=512 || CompactRecordSize(len)>table_bytes-record_offset || U32(r+20)!=native_offset)return false;
+            record_offset+=CompactRecordSize(len);
+        }
         if(off!=((end+15)&~uint64_t(15)) || off>INT64_MAX || n>uint64_t(INT64_MAX)-off || len>=512 || r[24+len]!=0 ||
            !Path(v.Name(i),len,false) || root_len+1+len>=768)return false;
         if(i && std::strcmp(v.Name(i-1),v.Name(i))>=0)return false;
+        if(compact){
+            const char* name=v.Name(i);
+            const char* slash=std::strrchr(name,'/');
+            const size_t basename=slash?len-size_t(slash+1-name):len;
+            native_offset+=32+((basename+3)&~size_t(3));
+        }
         end=off+n;
     }
-    if(end!=v.total || !Validator(v).Run())return false;
+    if((compact && record_offset!=table_bytes) || end!=v.total || !Validator(v).Run())return false;
     *out=v;return true;
 }
 }

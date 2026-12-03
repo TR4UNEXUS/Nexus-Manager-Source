@@ -47,6 +47,7 @@ public:
         }
         if(!RC(fsOpenSdCardFileSystem(&sd),"Could not open the physical SD card."_nx))return false;open=true;
         usb_check=need_usb;if(need_usb){Status s{};if(!RC(client.Query(s),"USB service unavailable."_nx)||!s.Available())return Fail("Connect a USB drive using the working Nexus USB Mods M2 firmware."_nx);
+            compact_index=(s.reserved&nexus_mod::CompactCapability)!=0;
             generation=gen?gen:s.generation;if(generation!=s.generation)return Fail("USB drive changed. Scan again."_nx);}
         return Check();
     }

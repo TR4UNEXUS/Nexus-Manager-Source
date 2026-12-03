@@ -69,6 +69,7 @@ Result ListPcRemovals(void*,std::vector<PcRemoval>& out,const std::atomic_bool*)
 }
 struct Row {struct {u64 application_id;} record;bool needs_home_import;bool selected;};
 struct UsbImportScan {u64 generation{};bool complete{};std::vector<Row> titles;};
+Result BackupBootTickets(const UsbImportScan& scan,const std::atomic_bool&){assert(scan.complete);return 0;}
 namespace exchange {
 unsigned published{};
 Result SaveBootMap(const UsbImportScan& scan,const std::atomic_bool& cancel){assert(scan.complete&&!cancel.load());++published;return 0;}

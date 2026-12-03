@@ -12,6 +12,7 @@ struct Info {bool exists{},directory{};uint64_t size{};};
 // Implementations must not follow aliases/symlinks or replace on New/Rename.
 struct IO {
     std::string error;
+    bool compact_index{};
     virtual ~IO()=default;
     bool Fail(const std::string& e){error=e;return false;}
     virtual bool Check()=0;

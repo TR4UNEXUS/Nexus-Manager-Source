@@ -2,8 +2,12 @@
 // Host fault-injection tests exercise the same core linked into the NRO.
 #include "nexus/mods_core.hpp"
 #include "nexus/usb_mod_index.hpp"
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include <openssl/sha.h>
+#endif
 #include <yyjson.h>
 #include <cassert>
 #include <algorithm>
@@ -37,8 +41,13 @@ struct Fake:IO {
     bool Rename(const std::string& a,const std::string& b) override {if(!Check()||!Fault())return false;if(!sd.contains(a)||sd.contains(b))return Fail("Rename conflict");sd[b]=sd.at(a);sd.erase(a);return true;}
     bool Delete(const std::string& p) override {if(!Check()||!Fault())return false;if(!sd.erase(p))return Fail("Delete missing");return true;}
     std::string Hash(const Bytes& b) override {
+        unsigned char digest[32];
+#ifdef _WIN32
         BCRYPT_ALG_HANDLE alg;BCRYPT_HASH_HANDLE h;assert(BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0)>=0);
-        assert(BCryptCreateHash(alg,&h,nullptr,0,nullptr,0,0)>=0);assert(BCryptHashData(h,(PUCHAR)b.data(),b.size(),0)>=0);unsigned char digest[32];assert(BCryptFinishHash(h,digest,32,0)>=0);BCryptDestroyHash(h);BCryptCloseAlgorithmProvider(alg,0);
+        assert(BCryptCreateHash(alg,&h,nullptr,0,nullptr,0,0)>=0);assert(BCryptHashData(h,(PUCHAR)b.data(),b.size(),0)>=0);assert(BCryptFinishHash(h,digest,32,0)>=0);BCryptDestroyHash(h);BCryptCloseAlgorithmProvider(alg,0);
+#else
+        SHA256(b.data(),b.size(),digest);
+#endif
         std::string s;for(auto c:digest){char tmp[3];snprintf(tmp,3,"%02x",c);s+=tmp;}return s;
     }
     void Random(void* out,size_t n) override {memset(out,++random_counter,n);}
@@ -95,7 +104,44 @@ int main(int argc,char** argv){
     // Reject malformed marker, paths, oversize/deep tables, and bad ExeFS/IPS.
     bad=Base();bad.usb[Root+"/.nexus-mod-id"]=B("bad");assert(!Prepare(bad,Game(),false,plan));
     bad=Base();bad.usb[Root+"/../oops"]=B("oops");assert(!Prepare(bad,Game(),false,plan));
-    bad=Base();for(int i=0;i<1536;++i)bad.usb[Root+"/x"+std::to_string(i)]=B("x");assert(!Prepare(bad,Game(),false,plan));
+    bad=Base();
+    for(int i=0;i<1534;++i)bad.usb[Root+"/x"+std::to_string(i)]=Bytes(i%7,0x42);
+    assert(Prepare(bad,Game(),false,plan) && plan.file_count==1536);
+    bad.usb[Root+"/x1534"]={};
+    assert(!Prepare(bad,Game(),false,plan) && bad.mutations==0);
+    for(int i=1535;i<8192;++i)bad.usb[Root+"/x"+std::to_string(i)]=Bytes(i%7,0x42);
+    assert(!Prepare(bad,Game(),false,plan) && bad.mutations==0);
+    bad.compact_index=true;
+    assert(Prepare(bad,Game(),false,plan) && plan.file_count==8194);
+    assert(Apply(bad,plan));
+    const auto& large=bad.sd.at(Index);uint64_t tid{};assert(Title(Id,&tid));
+    nexus_mod::View view{};
+    assert(nexus_mod::Parse(&view,large.data(),large.size(),tid) && view.compact);
+    for(size_t i=0;i<view.count;++i){
+        const auto& payload=bad.usb.at(std::string(view.root)+"/"+view.Name(i));
+        assert(nexus_mod::U64(view.Record(i)+8)==payload.size());
+        if(!payload.empty()){
+            const auto last=nexus_mod::U64(view.Record(i))+payload.size()-1;
+            size_t lo=0,hi=view.count;
+            while(lo<hi){
+                const auto mid=(lo+hi)/2;
+                if(nexus_mod::U64(view.Record(mid))<=last)lo=mid+1;else hi=mid;
+            }
+            assert(lo==i+1);
+        }
+    }
+    assert(Prepare(bad,Game(),false,plan) && plan.changes.empty());
+    for(size_t pos:{nexus_mod::HeaderSize,size_t(view.Record(0)-large.data())+16,size_t(view.Record(0)-large.data())+20}){
+        Bytes damaged=large;memset(damaged.data()+pos,0xff,4);
+        assert(!nexus_mod::Parse(&view,damaged.data(),damaged.size(),tid));
+    }
+    assert(!nexus_mod::Parse(&view,large.data(),large.size()-1,tid));
+    assert(nexus_mod::Parse(&view,original.sd.at(Index).data(),original.sd.at(Index).size(),tid) && !view.compact);
+    std::cout<<"PASS: registered 8194 USB files; "<<large.size()<<" index bytes; verified every mapped file and legacy index\n";
+    bad=Base();bad.compact_index=true;
+    for(int i=0;i<2050;++i)bad.usb[Root+"/d"+std::to_string(i)+"/file.bin"]=B("x");
+    assert(Prepare(bad,Game(),false,plan) && plan.file_count==2052 && Apply(bad,plan));
+    assert(nexus_mod::Parse(&view,bad.sd.at(Index).data(),bad.sd.at(Index).size(),tid) && view.compact);
     bad=Base();std::string deep=Root;for(int i=0;i<25;++i)deep+="/d";bad.usb[deep+"/file"]=B("x");assert(!Prepare(bad,Game(),false,plan));
     auto exe=Game();exe.exefs=true;bad=Base();bad.usb[exe.path+"/exefs/main"]=B("wrong");assert(!Prepare(bad,exe,true,plan));bad.usb[exe.path+"/exefs/main"]=B("NSO0test");assert(Prepare(bad,exe,true,plan)&&Apply(bad,plan));
     assert(bad.sd.at("atmosphere/contents/"+Id+"/usb_exefs.enabled")==B("NXUEXE1\n"));
