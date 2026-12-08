@@ -583,10 +583,12 @@ Result CheckUsbRecordRouting(ui::ProgressBox* p,u64 generation,const NcmContentM
     std::vector<core::Content> content;
     for(const auto& info:infos){auto c=Convert(info);R_UNLESS(core::Valid(c) && indexes.content.contains(c.id),nexus::Invalid);content.push_back(c);}
     if(key.type==NcmContentMetaType_Application){
-        core::Maps expected;R_UNLESS(core::Add(expected,key.id,true,content)&&expected.titles.size()==1,nexus::Invalid);
-        const auto& e=expected.titles.front();const auto found=indexes.mappings.find(key.id);
-        const std::array<core::Id,3> refs{e.meta,e.control,e.program};
-        R_UNLESS(indexes.titles.contains(key.id) && found!=indexes.mappings.end() && found->second==refs,nexus::Invalid);
+        core::Maps expected;R_UNLESS(core::Add(expected,key.id,true,content),nexus::Invalid);
+        for(const auto& e:expected.titles){
+            const auto found=indexes.mappings.find(e.id);
+            const std::array<core::Id,3> refs{e.meta,e.control,e.program};
+            R_UNLESS(indexes.titles.contains(e.id) && found!=indexes.mappings.end() && found->second==refs,nexus::Invalid);
+        }
     }
     R_TRY(s.Snapshot(plan.after));R_UNLESS(plan.before==plan.after,nexus::Invalid);
     nexus::Log("LR1-route-readback",0,key.id);return s.Check();
@@ -666,11 +668,22 @@ Result ScanConsoleRoutingRestore(ui::ProgressBox* p,RecoveryPlan& plan){
             auto[it,added]=expected.emplace(c.id,info);if(!added)R_UNLESS(Convert(it->second).size==c.size,nexus::Invalid);}
         if(key.type==NcmContentMetaType_Application&&maps.titles.contains(key.id)){
             core::Maps candidate;
-            R_UNLESS(core::Add(candidate,key.id,true,content)&&candidate.titles.size()==1,nexus::Invalid);
-            const auto& row=candidate.titles[0];const auto found=maps.mappings.find(key.id);
-            if(found==maps.mappings.end()||found->second!=std::array<core::Id,3>{row.meta,row.control,row.program})return s.Error(nexus::Invalid,"This console backup belongs to an older or different game registration. Use Repair USB games to import the current drive. Nothing was restored."_nx);
-            for(const auto&c:content)R_UNLESS(maps.content.contains(c.id),nexus::Invalid);
-            checked_titles.insert(key.id);relevant=true;
+            R_UNLESS(core::Add(candidate,key.id,true,content),nexus::Invalid);
+            for(const auto& c:content)R_UNLESS(maps.content.contains(c.id),nexus::Invalid);
+            for(const auto& row:candidate.titles){
+                const auto found=maps.mappings.find(row.id);
+                const std::array<core::Id,3> refs{row.meta,row.control,row.program};
+                if(row.id!=key.id && !maps.titles.contains(row.id) && found==maps.mappings.end()){
+                    // Old backups only recorded the menu. Add verified children to the restore plan.
+                    maps.titles.emplace(row.id,0);
+                    maps.mappings.emplace(row.id,refs);
+                }else if(!maps.titles.contains(row.id)||found==maps.mappings.end()||found->second!=refs){
+                    return s.Error(nexus::Invalid,"The backup does not match this game's current USB registration. Use Repair USB games to check the drive."_nx);
+                }
+                checked_titles.insert(row.id);
+            }
+            R_UNLESS(maps.titles.size()<=nexus::registration::MaxTitles && maps.mappings.size()<=nexus::registration::MaxTitles,nexus::Invalid);
+            relevant=true;
         }
         if(relevant){
             // A saved update/DLC route is usable only if the complete current

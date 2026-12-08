@@ -17,12 +17,12 @@ fixture = (root / 'tests/network_install_ui_fixture.cpp').read_text()
 outcome = (root / 'sphaira/include/nexus/network_install.hpp').read_text()
 fixture = fixture.replace('// NETWORK_OUTCOME_PRODUCTION', extract('struct NetworkInstallOutcome', outcome) + ';')
 fixture = fixture.replace('// QUEUE_UI_CASES', (root / 'tests/network_queue_ui_cases.cpp').read_text())
-fixture = fixture.replace('// SESSION_PRODUCTION', extract('struct Session {') + ';')
+fixture = fixture.replace('// SESSION_PRODUCTION', extract('enum class Purpose') + ';\n' + extract('struct Session {') + ';')
 methods = [extract(name) for name in ('void Message(', 'void PrepareInstall(', 'void ChooseInstallDestination(',
            'void PickPackage(')]
 methods += [extract('struct NetworkQueueRecord') + ';', 'using NetworkQueueReport=std::vector<NetworkQueueRecord>;']
 methods += [extract(name) for name in ('Result CheckInstallQueue(', 'Result RunInstallQueue(', 'std::string InstallQueueSummary(',
-           'void PrepareInstallQueue(', 'void ChooseQueueDestination(', 'void Browse(SessionPtr session', 'Result SaveConnectedLocation(', 'void Connect(', 'bool PromptNetworkPassword(', 'void OpenSavedInstall(')]
+           'void PrepareInstallQueue(', 'void ChooseQueueDestination(', 'void Browse(SessionPtr session', 'Result SaveConnectedLocation(', 'Result MountLocation(', 'void Connect(', 'bool PromptNetworkPassword(', 'void OpenSavedInstall(')]
 form = source[source.index('class ConnectionForm final'):source.index('void BrowseServerShares(Connection c,')]
 methods += [form, extract('class NetworkLocationsSidebar final') + ';', extract('void Locations(const std::string& protocol')]
 fixture = fixture.replace('// FUNCTIONS_PRODUCTION', '\n'.join(methods))

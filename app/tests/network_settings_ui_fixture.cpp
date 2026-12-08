@@ -14,7 +14,7 @@
 #include <vector>
 #include "nexus/network_location_core.hpp"
 #include "nexus/network_session_passwords.hpp"
-using Result=std::uint32_t;using u32=std::uint32_t;using s64=std::int64_t;
+using Result=std::uint32_t;using u32=std::uint32_t;using u64=std::uint64_t;using s64=std::int64_t;
 constexpr Result Fault=123,Cancelled=456;
 #include "network_socket_ui_mock.hpp"
 #define MAKERESULT(module,description) (Result((module)*100+(description)))
@@ -112,16 +112,17 @@ void Message(const std::string& text){state::error=text;}
 // PRODUCTION_SESSION
 using SessionPtr=std::shared_ptr<Session>;
 void Browse(SessionPtr,const std::string&){++state::browses;}
+void BrowseGameFolders(SessionPtr,const std::string&,std::nullptr_t){++state::browses;}
 std::vector<Connection> Load(){++state::loads;return state::locations;}
 bool SavedEndpoint(const Connection& c){const auto rows=Load();return std::any_of(rows.begin(),rows.end(),[&](const auto& row){return row.name==c.name&&row.remember_password==c.remember_password&&nexus::network::SameEndpoint(row,c);});}
 bool ReadSavedPassword(const Connection& c,std::string& password){return c.remember_password&&SavedEndpoint(c)&&disk_passwords.Find(c,password);}
 bool KnownPassword(const Connection& c,std::string& password){return session_passwords.Find(c,password)||ReadSavedPassword(c,password);}
 Result SavePassword(const Connection& c,const std::string& password){assert(SavedEndpoint(c)&&c.remember_password);if(state::save_result)return state::save_result;disk_passwords.Remember(c,password);return 0;}
 Result Save(const Connection& connection,const std::string* password=nullptr){++state::saves;state::saved=connection;if(state::save_result)return state::save_result;auto found=std::find_if(state::locations.begin(),state::locations.end(),[&](const auto& c){return c.name==connection.name;});if(found==state::locations.end())state::locations.push_back(connection);else *found=connection;if(connection.remember_password&&password)disk_passwords.Remember(connection,*password);else if(!connection.remember_password)disk_passwords.Forget(connection);return 0;}
-void EditConnectionAfterFailure(const Connection&,bool);
+void EditConnectionAfterFailure(const Connection&,Purpose);
 // PRODUCTION_CONNECT
 // PRODUCTION_PASSWORD_PROMPT
-void BrowseServerShares(Connection,const std::string&,bool){}
+void BrowseServerShares(Connection,const std::string&,Purpose){}
 // PRODUCTION_FORM
 // PRODUCTION_FAILURE_FORM
 }
@@ -144,7 +145,7 @@ int main(int argc,char**){
         SidebarEntryCallback explicit_stay("Stay",[&]{++called;},false,"explicit help");explicit_stay.Press();assert(called==2&&!explicit_stay.ShouldPop()&&explicit_stay.info=="explicit help");
         SidebarEntryCallback disabled("Disabled",[&]{++called;},true);disabled.enabled=false;disabled.Press();assert(called==2&&!disabled.ShouldPop());
     }
-    Reset();ConnectionForm form({},true);Fill(form);form.Press("Save location");
+    Reset();ConnectionForm form({},Purpose::Install);Fill(form);form.Press("Save location");
     if(legacy){assert(form.pop);assert(state::saves==1);std::cout<<"Reproduced: production Save callback selected pop-on-click and discarded the entered form\n";return 0;}
     AssertValues(form);assert(state::saves==1&&state::notification.find("Test NAS")!=std::string::npos);
     // Repeated save attempts preserve every field, including a session password.
@@ -157,28 +158,28 @@ int main(int argc,char**){
     state::connect_result=0;form.Press("Browse SMB");App::Run();AssertValues(form);assert(state::browses==1&&state::connected_password=="test-only-password");
     // Generic File manager connection form uses a different caption and must
     // keep the same lifetime on invalid input, network failure and save failure.
-    Reset();ConnectionForm generic({},false);Fill(generic);state::connect_result=Fault;
+    Reset();ConnectionForm generic({},Purpose::Browse);Fill(generic);state::connect_result=Fault;
     generic.Press("Connect and browse");App::Run();AssertValues(generic);state::save_result=Fault;generic.Press("Save location");AssertValues(generic);
     Edit(generic,"Server","");generic.Press("Connect and browse");assert(!generic.pop&&!App::progress&&!state::error.empty());assert(Value(generic,"Name")=="Test NAS");
     assert(state::opens==state::closes);
-    Reset();ConnectionForm automatic_name({},true);Fill(automatic_name);Edit(automatic_name,"Name","   ");Edit(automatic_name,"Server"," 192.168.1.10\t");Edit(automatic_name,"Password"," session password ");
+    Reset();ConnectionForm automatic_name({},Purpose::Install);Fill(automatic_name);Edit(automatic_name,"Name","   ");Edit(automatic_name,"Server"," 192.168.1.10\t");Edit(automatic_name,"Password"," session password ");
     automatic_name.Press("Save location");assert(!automatic_name.pop&&Value(automatic_name,"Name")=="192.168.1.10"&&Value(automatic_name,"Server")=="192.168.1.10");
     assert(state::saved.name=="192.168.1.10"&&state::saved.host=="192.168.1.10");
     automatic_name.Press("Browse SMB");App::Run();assert(!automatic_name.pop&&state::connected_password==" session password ");
     // Successful connections persist without pressing Save, across session
     // restart, and a second share cannot overwrite the first share's login.
     Reset();state::locations.clear();Connection first{"NAS","SMB","192.168.1.10","Games","user",""};
-    Connect(first,"remember me",true,true);App::Run();assert(state::locations.size()==1);session_passwords.Clear();std::string restored;
+    Connect(first,"remember me",Purpose::Install,true);App::Run();assert(state::locations.size()==1);session_passwords.Clear();std::string restored;
     assert(ReadSavedPassword(state::locations[0],restored)&&restored=="remember me");
-    auto second=first;second.share="Backups";Connect(second,"second password",true,true);App::Run();assert(state::locations.size()==2&&state::locations[0].share=="Games"&&state::locations[1].name!="NAS");
+    auto second=first;second.share="Backups";Connect(second,"second password",Purpose::Install,true);App::Run();assert(state::locations.size()==2&&state::locations[0].share=="Games"&&state::locations[1].name!="NAS");
     session_passwords.Clear();assert(ReadSavedPassword(state::locations[0],restored)&&restored=="remember me");assert(ReadSavedPassword(state::locations[1],restored)&&restored=="second password");
-    Reset();state::locations.clear();state::save_result=Fault;Connect(first,"private",true,true);App::Run();assert(state::browses==1&&!state::error.empty()&&state::error.find("private")==std::string::npos);
+    Reset();state::locations.clear();state::save_result=Fault;Connect(first,"private",Purpose::Install,true);App::Run();assert(state::browses==1&&!state::error.empty()&&state::error.find("private")==std::string::npos);
     // The real Connect entry point releases the startup worker's process-wide
     // sockets before its queued NAS worker can enter Session::Open. Exercise
     // both protocols, including failure and cancellation before service opens.
     for(const std::string protocol:{"SMB","NFS"})for(unsigned outcome=0;outcome<3;++outcome){
         Reset();Connection connection{"Startup handoff",protocol,"192.168.1.10",protocol=="SMB"?"Games":"/srv/games","testuser","WORKGROUP"};
-        state::connect_result=outcome==1?Fault:0;Connect(connection,"password",true,true);
+        state::connect_result=outcome==1?Fault:0;Connect(connection,"password",Purpose::Install,true);
         assert(App::progress&&state::startup_stops==1&&!state::startup_network_active&&state::opens==0);
         assert(state::network_events==std::vector<std::string>{"startup stopped"});
         App::Run(outcome==2);

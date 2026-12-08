@@ -88,25 +88,28 @@ int main(){
     assert(!ScanUsbRecovery(&p,plan) && plan.ready && plan.intact==1 && plan.repair_records==2);
     assert(!ApplyUsbRecovery(&p,plan));assert(disk.at(nexus::repair::Live(0))==base_title && disk.at(nexus::repair::Live(1))==base_mapping);
     assert(nexus::repair::Get32(disk.at(nexus::repair::Live(2)),8)==9);
-    // MP1: the collection stays ONE title, but secondary programs and their
-    // updates must all be repaired even when the parent indexes already exist.
+    // Keep one HOME application but give each child its own launch route.
     Reset();AddRecord(0x0100E40022CE2000ULL);assert(!ScanUsbRecovery(&p,plan));assert(!ApplyUsbRecovery(&p,plan));
-    base_title=disk.at(nexus::repair::Live(0));base_mapping=disk.at(nexus::repair::Live(1));
     auto child=[](Record& r,u8 id,u8 offset){
         NcmContentMetaHeader h{};memcpy(&h,r.data.data(),sizeof(h));++h.content_count;memcpy(r.data.data(),&h,sizeof(h));
         NcmContentInfo c{};c.content_id.c[0]=id;c.size_low=0x1000;c.content_type=1;c.id_offset=offset;
         const auto n=r.data.size();r.data.resize(n+sizeof(c));memcpy(r.data.data()+n,&c,sizeof(c));
         Bytes bytes(0x1000);bytes[0]=id;usb_disk[NcaPath(id)]=bytes;
     };
-    child(records[0],31,1);child(records[0],32,2);child(records[0],33,255);
+    child(records[0],31,1);child(records[0],32,3);child(records[0],33,255);
     AddRecord(0x0100E40022CE2800ULL,327680,10);records.back().key.type=0x81;
-    child(records.back(),41,1);child(records.back(),42,2);child(records.back(),43,255);
+    child(records.back(),41,1);child(records.back(),42,3);child(records.back(),43,255);
     assert(!ScanUsbRecovery(&p,plan) && plan.ready && plan.folder_exists && plan.repair_records==2 && plan.files.size()==12);
     assert(!ApplyUsbRecovery(&p,plan) && plan.published);
-    assert(disk.at(nexus::repair::Live(0))==base_title && disk.at(nexus::repair::Live(1))==base_mapping);
     nexus::repair::Snapshot multi_snapshot;for(int i=0;i<3;++i)multi_snapshot[i]={true,disk.at(nexus::repair::Live(i))};
     nexus::repair::Indexes multi_indexes;assert(nexus::repair::Decode(multi_snapshot,multi_indexes));
-    assert(multi_indexes.titles.size()==1 && multi_indexes.mappings.size()==1 && multi_indexes.content.size()==12);
+    assert(multi_indexes.titles.size()==4 && multi_indexes.mappings.size()==4 && multi_indexes.content.size()==12);
+    const auto base_id = records[0].key.id;
+    const auto base_refs = multi_indexes.mappings.at(base_id);
+    for(const auto& [offset,program]:{std::pair{1,31},std::pair{3,32},std::pair{255,33}}){
+        const auto& refs = multi_indexes.mappings.at(base_id+offset);
+        assert(refs[0]==base_refs[0] && refs[1]==base_refs[1] && refs[2]==nexus::repair::Id{static_cast<u8>(program)});
+    }
     for(u8 id:{31,32,33,41,42,43})assert(multi_indexes.content.contains(nexus::repair::Id{id}));
     auto multi_saved=disk;auto multi_writes=writes;
     assert(!ScanUsbRecovery(&p,plan) && !plan.ready && plan.intact==2 && disk==multi_saved && writes==multi_writes);

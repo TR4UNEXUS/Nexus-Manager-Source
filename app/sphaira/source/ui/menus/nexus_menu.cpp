@@ -208,8 +208,8 @@ void Menu::OpenInstallSources(){
         sources.Add<SidebarEntryCallback>("USB drive"_nx,[this]{ChooseSource(true);},true);
         sources.Add<SidebarEntryCallback>("Import from PC"_nx,[]{nexusapp::DisplayPcUsbImport();},true,
             "Add games you copied with Direct Play USB or installed with Nexus Manager for PC to your HOME Menu. Keep the USB files in place."_nx);
-        sources.Add<SidebarEntryCallback>("Direct NSP Link"_nx,[this]{OpenDirectNsp();},true,
-            "Link NSPs or game folders on USB, including updates and DLC. Each game gets its own HOME icon and plays from USB."_nx);
+        sources.Add<SidebarEntryCallback>("Direct Play"_nx,[this]{OpenDirectNsp();},true,
+            "Choose a folder and scan it for games, updates and DLC to link to HOME."_nx);
         sources.Add<SidebarEntryCallback>("Import shared USB library"_nx,[]{nexusapp::DisplaySharedUsbLibrary();},true,
             "Open Manager from HOME with the drive connected to back up its library. Import it here to add your USB games. Some games need their original permissions on this Switch."_nx);
         sources.Add<SidebarEntryBool>("Allow modified game headers"_nx,App::GetApp()->m_skip_rsa_header_fixed_key_verify,
@@ -217,8 +217,7 @@ void Menu::OpenInstallSources(){
     });
 }
 void Menu::OpenDirectNsp(){
-    if(App::IsApplet()){Report(nexus::Unavailable,"Open Nexus Manager in full-memory mode to add games to HOME."_nx);return;}
-    ChooseSource(true,0,{},true);
+    devoptab::DisplayDirectPlaySources();
 }
 void Menu::ChooseSource(bool usb,u64 application_id,std::string game_name,bool direct){
     packages.Clear();usb_source=usb;package_game_id=application_id;package_game_name=std::move(game_name);
@@ -889,7 +888,7 @@ static bool ShowManagerChanges(bool automatic){
         if(std::string_view(seen)==nexus::updates::Version)return false;
     }
     const auto text=std::string("What’s new in Nexus Manager "_nx)+nexus::updates::Version+"\n\n"+
-        "See the current game or file, speed and progress during PC transfers, including Direct Play. Update PC Manager to 0.1.39 to see the file number and queue total."_nx;
+        "Direct Play covers now have a play symbol. USB means the game plays from your USB drive. For SMB and NFS games, SD or USB shows where the HOME link is stored. Choose Refresh HOME game icons in Help & recovery to update older links."_nx;
     PushIdleNotice(text,"Close"_nx,[](auto){ini_puts("updates","seen",nexus::updates::Version,settings);});
     return true;
 }
@@ -926,18 +925,19 @@ void Menu::Updates(){
             });
         },ProgressBoxOption::None,nexus::safety::Operation::ReadOnly);
     });
-    options->Add<SidebarEntryCallback>("Show USB labels on HOME icons"_nx,[this]{
-        App::Push<ProgressBox>(0,"Enable HOME USB badges"_nx,"Prepared on SD; game files stay unchanged"_nx,[](ProgressBox*){return nexusapp::EnableHomeBadges(true);},[this](Result rc){
+    options->Add<SidebarEntryCallback>("Show storage and Direct Play badges"_nx,[this]{
+        App::Push<ProgressBox>(0,"Enable HOME game badges"_nx,"Prepared on SD; game files stay unchanged"_nx,[](ProgressBox*){return nexusapp::EnableHomeBadges(true);},[this](Result rc){
             if(R_FAILED(rc)){Report(rc,"Could not enable HOME badges."_nx);return;}
             RefreshBadges();
         });
     });
-    options->Add<SidebarEntryCallback>("Hide USB labels on HOME icons"_nx,[this]{
-        App::Push<ProgressBox>(0,"Disable HOME USB badges"_nx,"Keep the cache; use original icons"_nx,[](ProgressBox*){return nexusapp::EnableHomeBadges(false);},[this](Result rc){
+    options->Add<SidebarEntryCallback>("Hide storage and Direct Play badges"_nx,[this]{
+        App::Push<ProgressBox>(0,"Disable HOME game badges"_nx,"Keep the cache; use original icons"_nx,[](ProgressBox*){return nexusapp::EnableHomeBadges(false);},[this](Result rc){
             Report(rc,R_SUCCEEDED(rc)?"Badges disabled. Restart the console if HOME retains old icons."_nx:"Could not disable badges."_nx);
         });
     });
-    options->Add<SidebarEntryCallback>("Refresh HOME USB icons"_nx,[this]{RefreshBadges();});
+    options->Add<SidebarEntryCallback>("Refresh HOME game icons"_nx,[this]{RefreshBadges();},
+        "A play symbol marks Direct Play. USB means the game plays from USB. SMB and NFS show the server type, followed by where the HOME link is stored."_nx);
     options->Add<SidebarEntryCallback>("USB library backup"_nx,[]{nexusapp::DisplayConsoleRoutingBackup();},"Save and restore USB links from this system’s dedicated Nexus save."_nx);
     options->Add<SidebarEntryCallback>("Removing USB safely"_nx,[]{
         App::Push<OptionBox>("Finish transfers and close any USB game before removing the drive.\n\nFor a normal unplug, fully shut down the Switch first. Sleep mode is not shutdown.\n\nIf a transfer was interrupted, reconnect the original drive and open Resume interrupted USB installs or Repair USB library. Do not reconnect a different drive while a USB game is running."_nx,"Close"_nx,[](auto){});
@@ -1302,10 +1302,11 @@ void Menu::Activate(){
     if(page==Page::Home){
         if(selected==0){page=Page::Installed;Refresh();}
         else if(selected==1)OpenInstallSources();
-        else if(selected==2)App::Push<managertools::Menu>(managertools::Mode::Volumes);
-        else if(selected==3)CleanupTargets();
-        else if(selected==4)devoptab::DisplayNetworkLocations();
-        else if(selected==5)MoreOptions();
+        else if(selected==2)devoptab::DisplayDirectPlaySources();
+        else if(selected==3)App::Push<managertools::Menu>(managertools::Mode::Volumes);
+        else if(selected==4)CleanupTargets();
+        else if(selected==5)devoptab::DisplayNetworkLocations();
+        else if(selected==6)MoreOptions();
     }else if(page==Page::More)ActivateMore();
     else if(page==Page::Mods)ModActions();
     else if(page==Page::ModFolders && selected<files.size()){
@@ -1450,17 +1451,17 @@ void Menu::Draw(NVGcontext* vg,Theme* theme){
     if(page==Page::Home){
         Text(vg,54,128,28,NVG_ALIGN_LEFT|NVG_ALIGN_TOP,fg,"Manage your games"_nx);
         Text(vg,54,170,18,NVG_ALIGN_LEFT|NVG_ALIGN_TOP,fg,"Install, move and organise in one place."_nx);
-        const char* names[]={"Installed games"_nx,"Install games"_nx,"File manager"_nx,"Library & storage"_nx,"Network drives"_nx,"More"_nx};
-        const char* desc[]={"Move, copy or delete games.\nKeep your saved progress."_nx,"Install from SD, USB\nor your network."_nx,"Browse and organise files\nacross your drives."_nx,"USB space, tickets, ports\nand cleanup."_nx,"Browse SMB or NFS shares\non your network."_nx,"Saves, apps, game mods\nand helpful tools."_nx};
-        const view::MenuIcon symbols[]={view::MenuIcon::HomeLibrary,view::MenuIcon::HomeInstall,view::MenuIcon::FileManager,view::MenuIcon::Usb,view::MenuIcon::MorePc,view::MenuIcon::More};
+        const char* names[]={"Installed games"_nx,"Install games"_nx,"Direct Play"_nx,"File manager"_nx,"Library & storage"_nx,"Network drives"_nx,"More"_nx};
+        const char* desc[]={"Move, copy or delete games.\nKeep your saved progress."_nx,"Install game packages."_nx,"Link a game folder\nto HOME."_nx,"Browse and organise files\nacross your drives."_nx,"USB space, tickets, ports\nand cleanup."_nx,"Browse SMB or NFS shares\non your network."_nx,"Saves, apps, game mods\nand helpful tools."_nx};
+        const view::MenuIcon symbols[]={view::MenuIcon::HomeLibrary,view::MenuIcon::HomeInstall,view::MenuIcon::DirectPlay,view::MenuIcon::FileManager,view::MenuIcon::Usb,view::MenuIcon::MorePc,view::MenuIcon::More};
         static_assert(std::size(names)==view::HomeCount && std::size(desc)==view::HomeCount && std::size(symbols)==view::HomeCount);
         for(size_t i=0;i<view::HomeCount;++i){
             const auto r=view::HomeCard(i);const float x=r.x,y=r.y;const bool focus=i==selected;
             violet::Card(vg,{x,y,r.w,r.h},focus);
-            const NVGcolor tints[]={violet::Accent(),nvgRGB(139,162,255),nvgRGB(134,213,227),violet::Lilac(),nvgRGB(134,213,227),violet::Lilac()};
+            const NVGcolor tints[]={violet::Accent(),nvgRGB(139,162,255),nvgRGB(125,222,216),nvgRGB(134,213,227),violet::Lilac(),nvgRGB(134,213,227),violet::Lilac()};
             MenuIcon(vg,symbols[i],x+22,y+20,42,tints[i]);
             if(focus)gfx::drawRect(vg,x+80,y+64,34,3,tints[i],1.5f);
-            BoundedLine(vg,{x+80,y+20,r.w-102,42},24,fg,names[i]);
+            BoundedLine(vg,{x+70,y+20,r.w-78,42},22,fg,names[i]);
             nexusdialog::Body(vg,{x+22,y+86,r.w-44,64},desc[i],18);
         }
     }else if(page==Page::More){

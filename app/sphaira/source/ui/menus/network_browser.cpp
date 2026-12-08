@@ -38,7 +38,14 @@ void Browser::SetupActions(){
         SetAction(Button::X,Action{"Install selected"_nx,[this]{model->InstallSelected();}});
         SetAction(Button::R,Action{"Refresh"_nx,[this]{auto refresh=model->refresh;if(refresh)refresh();}});
     }else{
-        RemoveAction(Button::Y);RemoveAction(Button::R);
+        RemoveAction(Button::R);
+        if(model->selected<model->rows.size() && model->rows[model->selected].scan_folder){
+            SetAction(Button::Y,Action{"Scan folder"_nx,[this]{
+                if(model->selected<model->rows.size()){
+                    auto scan=model->rows[model->selected].scan_folder;if(scan)scan();
+                }
+            }});
+        }else RemoveAction(Button::Y);
         SetAction(Button::X,Action{"Refresh"_nx,[this]{auto refresh=model->refresh;if(refresh)refresh();}});
     }
     last_selected=model->selected;last_revision=model->revision;

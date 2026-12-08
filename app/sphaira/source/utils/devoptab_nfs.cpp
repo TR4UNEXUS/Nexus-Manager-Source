@@ -175,14 +175,15 @@ bool Device::Mount() {
         url = "nfs://" + url;
     }
 
-    auto nfs_url = nfs_parse_url_dir(nfs, url.c_str());
-    if (!nfs_url) {
+    const bool structured=config.extra.contains("host") && config.extra.contains("share");
+    auto nfs_url = structured?nullptr:nfs_parse_url_dir(nfs,url.c_str());
+    if (!structured && !nfs_url) {
         log_write("[NFS] nfs_parse_url_dir() failed for url: %s error: %s\n", url.c_str(), nfs_get_error(nfs));
         return Fail("network-nfs-url", EINVAL, "The NFS server or export address could not be read. Enter a hostname or IPv4 address in Server and the full exported folder path in Share / export."_nx);
     }
-    ON_SCOPE_EXIT(nfs_destroy_url(nfs_url));
+    ON_SCOPE_EXIT(if(nfs_url)nfs_destroy_url(nfs_url));
 
-    const auto ret = nfs_mount(nfs, nfs_url->server, nfs_url->path);
+    const auto ret = nfs_mount(nfs, structured?config.extra.at("host").c_str():nfs_url->server, structured?config.extra.at("share").c_str():nfs_url->path);
     if (ret) {
         log_write("[NFS] nfs_mount() failed: %s errno: %s\n", nfs_get_error(nfs), std::strerror(-ret));
         const int error = ret < 0 ? -ret : ret;

@@ -19,23 +19,46 @@ inline bool Valid(const Content& c) { return Nonzero(c.id) && c.size>=0xc00 && c
 // file names, and no partial result is added when a record fails validation.
 inline bool Add(Maps& maps, std::uint64_t id, bool application, const std::vector<Content>& items) {
     if(!id || items.empty() || items.size()>4096)return false;
-    auto ids=maps.content;
     std::set<Id> seen;
-    Title title{id}; int control=256,program=256,metas=0;
-    for(const auto& c:items){
-        if(!Valid(c) || !seen.insert(c.id).second)return false;
-        ids.insert(c.id);
-        if(c.type==0){title.meta=c.id; ++metas;}
-        if(c.type==3 && c.offset<control){control=c.offset;title.control=c.id;}
-        if(c.type==1 && c.offset<program){program=c.offset;title.program=c.id;}
+    std::array<const Content*, 256> programs{}, controls{};
+    Id meta{};
+    for (const auto& item : items) {
+        if (!Valid(item) || !seen.insert(item.id).second) return false;
+        if (!application) continue;
+        if (item.type == 0) {
+            if (Nonzero(meta)) return false;
+            meta = item.id;
+        } else if (item.type == 1 || item.type == 3) {
+            auto& slot = (item.type == 1 ? programs : controls)[item.offset];
+            if (slot) return false;
+            slot = &item;
+        }
     }
-    if(ids.size()>registration::MaxContent)return false;
-    if(application){
-        if(metas!=1 || !Nonzero(title.control) || !Nonzero(title.program) || maps.titles.size()>=registration::MaxTitles)return false;
-        for(const auto& t:maps.titles)if(t.id==id)return false;
-        maps.titles.push_back(title);
+    size_t content_count = maps.content.size();
+    for (const auto& key : seen) content_count += !maps.content.contains(key);
+    if (content_count > registration::MaxContent) return false;
+    std::vector<Title> rows;
+    if (application) {
+        if (!Nonzero(meta)) return false;
+        const bool single = std::count_if(programs.begin(), programs.end(), [](auto* p){ return p != nullptr; }) == 1;
+        if (!single && (!programs[0] || (id & 255))) return false;
+        const auto first_control = std::find_if(controls.begin(), controls.end(), [](auto* c){ return c != nullptr; });
+        for (size_t i = 0; i < programs.size(); ++i) {
+            if (!programs[i]) continue;
+            const auto* control = controls[i] ? controls[i] : controls[0];
+            if (!control && single && first_control != controls.end()) control = *first_control;
+            if (!control) return false;
+            // A legacy single-program record has always used the application key.
+            const auto program_id = single ? id : id + i;
+            for (const auto& existing : maps.titles)
+                if (existing.id == program_id) return false;
+            rows.push_back({program_id, meta, control->id, programs[i]->id});
+        }
+        if (maps.titles.size() + rows.size() > registration::MaxTitles) return false;
     }
-    maps.content=std::move(ids);return true;
+    maps.titles.insert(maps.titles.end(), rows.begin(), rows.end());
+    maps.content.insert(seen.begin(), seen.end());
+    return true;
 }
 inline void U32(Bytes& b,std::uint32_t n){for(int i=0;i<4;++i)b.push_back(n>>(i*8));}
 inline void U64(Bytes& b,std::uint64_t n){for(int i=0;i<8;++i)b.push_back(n>>(i*8));}

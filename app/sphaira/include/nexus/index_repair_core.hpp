@@ -59,14 +59,14 @@ enum class MergeResult { Invalid, Conflict, Limit, Intact, Changed };
 inline MergeResult Merge(Indexes& m,std::uint64_t id,bool application,const std::vector<Content>& content){
     Maps candidate;if(!Add(candidate,id,application,content))return MergeResult::Invalid;
     auto next=m;
-    if(application){
-        const auto& t=candidate.titles[0];const std::array<Id,3> ids{t.meta,t.control,t.program};
-        auto [it,added]=next.mappings.emplace(id,ids);
+    for(const auto& t:candidate.titles){
+        const std::array<Id,3> ids{t.meta,t.control,t.program};
+        auto [it,added]=next.mappings.emplace(t.id,ids);
         if(!added)for(size_t i=0;i<3;++i){
             if(Nonzero(it->second[i]) && it->second[i]!=ids[i])return MergeResult::Conflict;
             it->second[i]=ids[i];
         }
-        next.titles.emplace(id,0); // emplace deliberately preserves existing alias
+        next.titles.emplace(t.id,0); // emplace deliberately preserves existing alias
     }
     next.content.insert(candidate.content.begin(),candidate.content.end());
     if(next.titles.size()>registration::MaxTitles || next.mappings.size()>registration::MaxTitles || next.content.size()>registration::MaxContent)return MergeResult::Limit;

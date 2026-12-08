@@ -35,7 +35,7 @@ option(ENABLE_DEVOPTAB_WEBDAV "" OFF)
 # it also adds 230k to binary size, and i don't think anyone will use it.
 option(ENABLE_DEVOPTAB_SFTP "" OFF)
 
-set(sphaira_VERSION 0.2.73)
+set(sphaira_VERSION 0.2.85)
 
 project(sphaira
     VERSION ${sphaira_VERSION}
@@ -799,6 +799,10 @@ add_custom_command(
 
 message(STATUS "generating nro in: ${CMAKE_BINARY_DIR}/sphaira.nro")
 include(cmake/nexus_transfers.cmake)
+option(NEXUS_NETWORK_DIRECT_PLAY "Build network Direct Play support" ON)
+if(NEXUS_NETWORK_DIRECT_PLAY)
+    set_property(SOURCE source/nexus/network_locations.cpp APPEND PROPERTY COMPILE_DEFINITIONS NEXUS_NETWORK_DIRECT_PLAY=1)
+endif()
 message(STATUS "run nxlink -s ${CMAKE_BINARY_DIR}/sphaira.nro")
 
 # Deployment endpoints are supplied privately by release builders. The public

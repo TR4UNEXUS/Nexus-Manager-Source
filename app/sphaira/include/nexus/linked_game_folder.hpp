@@ -5,7 +5,7 @@
 
 namespace nexus::linked_folder {
 inline bool PartsDirectory(std::string_view name) {
-    for(const auto part:{"base","game","update","updates","dlc","add-ons","addons"})
+    for(const auto part:{"base","base game","game","update","updates","dlc","dlcs","add-ons","addons"})
         if(package::EqualAscii(name,part))return true;
     return false;
 }
@@ -38,12 +38,14 @@ inline std::string LinkPath(std::string path) {
     return path;
 }
 inline constexpr size_t MaxSourcePaths=3*batch::MaxPackages;
+enum class FolderSource { Usb, Network };
 // FAT32/exFAT expose only files and directories. Never traverse outside the selected
 // game or follow unrecognised directory types. Publish the selection after a full scan.
 template<class Entry,class List,class Check>
-std::uint32_t Collect(const std::string& folder,std::vector<std::string>& paths,std::uint32_t invalid,List list,Check check) {
+std::uint32_t Collect(const std::string& folder,std::vector<std::string>& paths,std::uint32_t invalid,List list,Check check,
+                      FolderSource source=FolderSource::Usb) {
     paths.clear();
-    if(!GameFolder(folder))return invalid;
+    if(source==FolderSource::Usb ? !GameFolder(folder) : !files::Canonical(folder))return invalid;
     struct Directory {std::string path;size_t depth;};
     std::vector<Directory> dirs{{folder,0}};
     std::vector<std::string> found;
@@ -64,7 +66,8 @@ std::uint32_t Collect(const std::string& folder,std::vector<std::string>& paths,
             if(entry.directory && !current.depth && !PartsDirectory(name))continue;
             if(!entry.directory && (!package::Supported(name) || package::SplitPart(name)))continue;
             const auto path=files::Child(current.path,name);
-            if(!files::Safe(path) || !visited.insert(files::Fold(path)).second)return invalid;
+            const bool valid=source==FolderSource::Usb?files::Safe(path):files::Canonical(path);
+            if(!valid || !visited.insert(files::Fold(path)).second)return invalid;
             if(entry.directory) {
                 if(dirs.size()>=128 || current.depth>=6)return invalid;
                 dirs.push_back({path,current.depth+1});

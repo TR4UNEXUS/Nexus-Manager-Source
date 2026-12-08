@@ -6,10 +6,14 @@
 namespace sphaira::ui::nexusview {
 enum class MenuIcon { Installed, Sd, Usb, Cleanup, Homebrew, Mods, Folder,
                       HomeLibrary, HomeInstall, FileManager, More,
-                      MorePc, MoreCartridge, MoreSave, MoreHelp };
+                      MorePc, MoreCartridge, MoreSave, MoreHelp, DirectPlay };
 struct Point { float x,y; };
 template<class Painter> void PaintIcon(Painter& p,MenuIcon icon) {
     switch(icon) {
+    case MenuIcon::DirectPlay:
+        p.Circle(48,48,37);
+        p.Path({{39,29},{65,48},{39,67}},true);
+        break;
     case MenuIcon::MorePc:
         p.Path({{54,60},{8,60},{8,16},{68,16},{68,35}},false);
         p.Path({{36,60},{36,76}},false);

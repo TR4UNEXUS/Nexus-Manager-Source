@@ -5,5 +5,6 @@ namespace sphaira::nexusapp {
 struct Game;
 // Cosmetic errors are logged, never change install/move success or delete games.
 Result UpdateHomeBadge(const Game&);
+Result UpdateHomeBadge(const Game&,int& resolved_state);
 Result EnableHomeBadges(bool enable);
 }

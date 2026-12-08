@@ -1,3 +1,5 @@
+#include "nexus/direct_play_inspect.hpp"
+#include "nexus/read_archive_cnmt.hpp"
 #include "nexus/problem_reports.hpp"
 #include "nexus/localize.hpp"
 #include "nexus/diagnostics.hpp"
@@ -55,6 +57,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "nexus/network_sd_read.hpp"
 namespace sphaira::yati {
 namespace {
 
@@ -464,6 +467,16 @@ struct Yati {
     bool quick_usb_final_verify{};
     bool use_package_hashes{};
     bool reuse_existing_usb_only{},defer_reuse_publication{};
+    bool network_sd_links{};
+    Result PreviewMember(const NcaCollection& nca,const nexus::package_reference::Descriptor& descriptor,u64 at,void* dst,size_t count) {
+        if(!network_sd_links)return linked_reader.PreviewPackage(usb_generation,descriptor,at,dst,count);
+        nexus_sdnet::Member m{};
+        R_UNLESS(nexus_sdnet::Make(m,linked_package.c_str(),&nca.content_id,linked_package_size,nca.offset,nca.header.size),nexus::Invalid);
+        const auto rc=nexus::sdnet::Read(m,at,dst,count);
+        if(R_FAILED(rc))nexus::Log("sdnet-preview-read",rc,at);
+        return rc;
+    }
+    Result PublishNetworkSdMember(const NcaCollection& nca);
     std::string linked_package;
     bool quick_link{};
     u64 linked_package_size{};
@@ -1112,16 +1125,20 @@ Result Yati::Setup(const ConfigOverride& override) {
     archive_usb_tickets=override.archive_usb_tickets.value_or(true);
     reuse_existing_usb_only=override.reuse_existing_usb_only;
     linked_package=override.linked_usb_package;
+    network_sd_links=override.network_sd_links;
+    R_UNLESS(!network_sd_links || (!linked_package.empty() && override.nexus_target==nexus::Target::Sd && nexus::sdnet::Supported()),nexus::Unavailable);
     linked_package_size=override.linked_usb_package_size;
     if(!linked_package.empty()) {
         quick_link=override.quick_link;
-        R_UNLESS(reuse_existing_usb_only && linked_package_size && linked_package_size<=INT64_MAX && override.nexus_target==nexus::Target::Usb &&
+        R_UNLESS(reuse_existing_usb_only && linked_package_size && linked_package_size<=INT64_MAX && (network_sd_links || override.nexus_target==nexus::Target::Usb) &&
             nexus::VolumePathValid(linked_package) && linked_package.size()<=255 && !source->IsStream(),nexus::Invalid);
+        if(!network_sd_links){
         nexus::Status media{};R_TRY(linked_reader.Query(media));
         const auto generation = override.nexus_destination_generation;
         R_UNLESS(nexus::package_playback::Check(media, generation) == nexus::package_playback::Support::Ready, nexus::Unavailable);
         linked_blocks = nexus::package_playback::Check(media, generation, true) == nexus::package_playback::Support::Ready;
         linked_sidecars = (media.reserved & nexus::package_reference::SidecarCapability)!=0;
+        }
     }
     defer_reuse_publication=reuse_existing_usb_only;
     config.sd_card_install = override.sd_card_install.value_or(App::GetApp()->m_install_sd.Get());
@@ -1154,7 +1171,7 @@ Result Yati::Setup(const ConfigOverride& override) {
         config.lower_master_key=false;
     }
     if(reuse_existing_usb_only){
-        R_UNLESS(physical_target==nexus::Target::Usb && !source->IsStream(),nexus::Invalid);
+        R_UNLESS((network_sd_links || physical_target==nexus::Target::Usb) && !source->IsStream(),nexus::Invalid);
         config.ticket_only=false;config.skip_base=false;config.skip_patch=false;
         config.skip_addon=false;config.skip_data_patch=false;config.skip_ticket=false;
         config.lower_system_version=false;quick_usb_final_verify=true;
@@ -1544,8 +1561,9 @@ Result Yati::VerifyPackageMember(std::span<TikCollection> tickets,NcaCollection&
         nca.header.distribution_type==nca::DistributionType_GameCard,nexus::Invalid);
     // Quick add registers the bytes as supplied. Full check retains the original
     // header and digest checks. Both paths use the same rights and CNMT parsing.
+    R_UNLESS(!network_sd_links || !block,nexus::Invalid);
     const bool raw_quick=quick_link && !block;
-    if(!raw_quick) R_TRY(nca::VerifyFixedKey(nca.header,false));
+    if(!raw_quick || network_sd_links) R_TRY(nca::VerifyFixedKey(nca.header,false));
     R_TRY(CheckReuseTicket(nca.header,tickets));
     R_TRY(CheckOriginalPackageLayout(nca,nca.header.size));
     nexus::package_reference::Descriptor descriptor{};
@@ -1564,9 +1582,9 @@ Result Yati::VerifyPackageMember(std::span<TikCollection> tickets,NcaCollection&
                 return ReadSourceExact(buf,nca.offset+static_cast<s64>(at),length);
             },
             [&](u64 at,void* buf,size_t length) -> Result {
-                return linked_reader.PreviewPackage(usb_generation,descriptor,at,buf,length);
+                return PreviewMember(nca,descriptor,at,buf,length);
             },Result_YatiInvalidNcaSha256));
-        R_TRY(linked_reader.Check(usb_generation));
+        if(!network_sd_links)R_TRY(linked_reader.Check(usb_generation));
         nca.sampled_source=true;
         nca.skipped=true;
         return 0;
@@ -1579,9 +1597,9 @@ Result Yati::VerifyPackageMember(std::span<TikCollection> tickets,NcaCollection&
     for(u64 offset=0;offset<nca.header.size;) {
         R_TRY(pbox->ShouldExitResult());
         const auto count=std::min<u64>(buffer.size(),nca.header.size-offset);
-        const auto rc=linked_reader.PreviewPackage(usb_generation,descriptor,offset,buffer.data(),count);
+        const auto rc=PreviewMember(nca,descriptor,offset,buffer.data(),count);
         if(R_FAILED(rc)) {
-            if(diagnostic)diagnostic->text=std::string("Could not read this game file from USB."_nx)+"\n"+nca.name;
+            if(diagnostic)diagnostic->text=std::string(network_sd_links?"Could not read this game file from the server."_nx:"Could not read this game file from USB."_nx)+"\n"+nca.name;
             nexus::Log("link-package-read",rc,offset);
         }
         R_TRY(rc);
@@ -1593,6 +1611,57 @@ Result Yati::VerifyPackageMember(std::span<TikCollection> tickets,NcaCollection&
         (!nca.has_expected_hash || !memcmp(nca.source_digest,nca.expected_hash,32)),Result_YatiInvalidNcaSha256);
     nca.skipped=true;
     return 0;
+}
+
+Result Yati::PublishNetworkSdMember(const NcaCollection& nca) {
+    const auto trace=[](const char* stage,Result rc,u64 value=0){if(R_FAILED(rc))nexus::Log(stage,rc,value);return rc;};
+    nexus_sdnet::Member m{};
+    R_UNLESS(nca.skipped && nca.link_encoding==nexus::package_reference::Encoding::Raw &&
+        nexus_sdnet::Make(m,linked_package.c_str(),&nca.content_id,linked_package_size,nca.offset,nca.header.size),nexus::Invalid);
+    const bool stream=nca.type==NcmContentType_Program || nca.type==NcmContentType_Data;
+    const u64 length=stream?nexus_sdnet::FileBytes:m.size;
+    const auto existing=[&]()->Result {
+        s64 size{};R_TRY(trace("sdnet-existing-size",ncmContentStorageGetSizeFromContentId(&cs,&size,&nca.content_id),nca.type));
+        R_UNLESS(size>=0 && u64(size)==length,nexus::Invalid);
+        if(stream){
+            nexus_sdnet::Member old{};R_TRY(trace("sdnet-existing-member-read",ncmContentStorageReadContentIdFile(&cs,&old,sizeof(old),&nca.content_id,nexus_sdnet::HeaderBytes),nca.type));
+            R_UNLESS(std::memcmp(&m,&old,sizeof(m))==0,nexus::Invalid);return 0;
+        }
+        std::vector<u8> bytes(128*1024);Sha256Context hash;sha256ContextCreate(&hash);
+        for(u64 pos=0;pos<length;){
+            R_TRY(pbox->ShouldExitResult());auto n=std::min<u64>(length-pos,bytes.size());
+            R_TRY(trace("sdnet-existing-content-read",ncmContentStorageReadContentIdFile(&cs,bytes.data(),n,&nca.content_id,pos),pos));
+            sha256ContextUpdate(&hash,bytes.data(),n);pos+=n;
+        }
+        u8 digest[32];sha256ContextGetHash(&hash,digest);
+        R_UNLESS(!std::memcmp(digest,&nca.content_id,16),Result_YatiInvalidNcaSha256);
+        return 0;
+    };
+    bool has{};R_TRY(trace("sdnet-content-has",ncmContentStorageHas(&cs,&has,&nca.content_id),nca.type));if(has)return existing();
+    NcmPlaceHolderId ph{};R_TRY(trace("sdnet-generate-placeholder",ncmContentStorageGeneratePlaceHolderId(&cs,&ph),nca.type));
+    R_TRY(trace("sdnet-create-placeholder",ncmContentStorageCreatePlaceHolder(&cs,&nca.content_id,&ph,length),length));
+    bool owned=true;ON_SCOPE_EXIT(if(owned)ncmContentStorageDeletePlaceHolder(&cs,&ph));
+    if(stream){
+        std::vector<u8> header(nexus_sdnet::HeaderBytes);
+        R_TRY(trace("sdnet-read-stream-header",nexus::sdnet::Read(m,0,header.data(),std::min<u64>(header.size(),m.size)),nca.type));
+        R_TRY(trace("sdnet-write-stream-header",ncmContentStorageWritePlaceHolder(&cs,&ph,0,header.data(),header.size()),nca.type));
+        R_TRY(trace("sdnet-write-stream-member",ncmContentStorageWritePlaceHolder(&cs,&ph,nexus_sdnet::HeaderBytes,&m,sizeof(m)),nca.type));
+    }else{
+        std::vector<u8> bytes(128*1024);Sha256Context hash;sha256ContextCreate(&hash);
+        for(u64 pos=0;pos<length;){
+            R_TRY(pbox->ShouldExitResult());auto n=std::min<u64>(length-pos,bytes.size());
+            R_TRY(trace("sdnet-read-member",nexus::sdnet::Read(m,pos,bytes.data(),n),pos));
+            sha256ContextUpdate(&hash,bytes.data(),n);
+            R_TRY(trace("sdnet-write-member",ncmContentStorageWritePlaceHolder(&cs,&ph,pos,bytes.data(),n),pos));pos+=n;
+        }
+        u8 digest[32];sha256ContextGetHash(&hash,digest);
+        R_UNLESS(!std::memcmp(digest,&nca.content_id,16),Result_YatiInvalidNcaSha256);
+    }
+    R_TRY(trace("sdnet-flush-placeholder",ncmContentStorageFlushPlaceHolder(&cs),nca.type));
+    const auto rc=ncmContentStorageRegister(&cs,&nca.content_id,&ph);
+    if(rc==nexus::registration::ContentAlreadyExists)return existing();
+    if(R_FAILED(rc))nexus::Log("sdnet-register-content",rc,nca.type);
+    R_TRY(rc);owned=false;return existing();
 }
 
 Result Yati::PublishPackageMember(const NcaCollection& nca) {
@@ -1693,10 +1762,15 @@ Result Yati::InstallNca(std::span<TikCollection> tickets, NcaCollection& nca) {
 }
 
 Result Yati::ReadSourceExact(void* data, s64 offset, s64 size, Result invalid_read) {
-    return source::ReadExact(*source, data, offset, size, invalid_read, [this]() -> Result {
+    const auto check=[this]() -> Result {
         R_TRY(pbox->ShouldExitResult());
-        return destination->Validate();
-    });
+        const auto rc=destination->Validate();
+        if(R_FAILED(rc))nexus::Log("install-source-target-validate",rc,static_cast<u64>(physical_target));
+        return rc;
+    };
+    const auto rc=source::ReadExact(*source,data,offset,size,invalid_read,check);
+    if(R_FAILED(rc))nexus::Log("install-source-read-exact",rc,offset<0?0:static_cast<u64>(offset));
+    return rc;
 }
 
 Result Yati::FindContent(const NcmPackagedContentInfo& packed, u64 owner,
@@ -1765,20 +1839,28 @@ Result Yati::FindContent(const NcmPackagedContentInfo& packed, u64 owner,
 
 Result Yati::InstallCnmtNca(std::span<TikCollection> tickets, CnmtCollection& cnmt, const container::Collections& collections) {
     diagnostic_title=0; // A previous CNMT must never be blamed for this one's failure.
+    if(!linked_package.empty()) {
+        const auto verify=InstallNca(tickets,cnmt);
+        if(R_FAILED(verify)){nexus::Log("sd-link-verify-cnmt-member",verify,cnmt.header.size);return verify;}
+        const auto parse=ReadInstalledCnmt(cnmt,collections);
+        if(R_FAILED(parse))nexus::Log("sd-link-read-installed-cnmt",parse,cnmt.header.size);
+        return parse;
+    }
     R_TRY(InstallNca(tickets, cnmt));
     return ReadInstalledCnmt(cnmt,collections);
 }
 
 Result Yati::ReadInstalledCnmt(CnmtCollection& cnmt,const container::Collections& collections) {
+    const auto trace=[](const char* stage,Result rc,u64 value=0){if(R_FAILED(rc))nexus::Log(stage,rc,value);return rc;};
     fs::FsPath path;
     nexusapp::MetadataStage stage;
     if(!linked_package.empty()) {
         nexus::package_reference::Descriptor descriptor{};
         R_UNLESS(nexus::package_reference::Encode(linked_package,linked_package_size,cnmt.offset,cnmt.header.size,
             &cnmt.content_id,cnmt.link_encoding,descriptor),nexus::Invalid);
-        R_TRY(stage.OpenRange(cnmt.header.size,[&](u64 offset,void* data,size_t count){
-            return linked_reader.PreviewPackage(usb_generation,descriptor,offset,data,count);
-        },path));
+        R_TRY(trace("sd-link-cnmt-stage-open-range",stage.OpenRange(cnmt.header.size,[&](u64 offset,void* data,size_t count){
+            return PreviewMember(cnmt,descriptor,offset,data,count);
+        },path),cnmt.header.size));
     } else if (cnmt.skipped && reuse_existing_usb_only) {
         path=fs::FsPath("@SdCardContent:"+nexusapp::CanonicalUsbContentPath(cnmt.content_id));
     } else if (cnmt.skipped) {
@@ -1794,6 +1876,7 @@ Result Yati::ReadInstalledCnmt(CnmtCollection& cnmt,const container::Collections
     const auto metadata_result=nca::ParseCnmt(path, cnmt.header.program_id, header, cnmt.extended_header, infos, &cnmt.metadata_tail);
     if(R_FAILED(metadata_result) && !linked_package.empty() && diagnostic)
         diagnostic->text="The Switch could not open the original package metadata. Check this system's permissions and firmware, or use Normal install."_nx;
+    if(!linked_package.empty() && R_FAILED(metadata_result))nexus::Log("sd-link-cnmt-filesystem-parse",metadata_result,cnmt.header.size);
     R_TRY(metadata_result);
     if(!linked_package.empty()) {
         R_UNLESS(header.install_type==NcmContentInstallType_Full &&
@@ -1941,7 +2024,7 @@ Result Yati::LinkedInventory(const CnmtCollection& cnmt,u32& latest,bool& skip) 
             // Check the existing meta's bytes through the physical-SD view before relinking.
             NcmContentId meta{};R_TRY(ncmContentMetaDatabaseGetContentIdByType(&db,&meta,&key,NcmContentType_Meta));
             bool physical{};R_TRY(ncmContentStorageHas(&native_sd,&physical,&meta));
-            if(physical)skip=true;
+            if(physical && !network_sd_links)skip=true;
         }
     }
     return 0;
@@ -2073,6 +2156,7 @@ Result Yati::RemoveInstalledNcas(const CnmtCollection&) {
 Result Yati::PublishNca(const NcaCollection& nca) {
     const Result result=[&]() -> Result {
     R_TRY(destination->Validate());
+    if(network_sd_links)return PublishNetworkSdMember(nca);
     if(!linked_package.empty())return PublishPackageMember(nca);
     // Ticket-only mode can reuse content even though skip-if-installed is off.
     // Reuse is still a USB publication: prove physical bytes before ensuring it.
@@ -2335,7 +2419,7 @@ Result Yati::RegisterMetaAndPushRecord(const CnmtCollection& cnmt, u32 latest_ve
         R_TRY(avmPushLaunchVersion(app_id, latest_version_num));
     }
     log_write("pushed\n");
-    if(destination->IsUsb() && (cnmt.key.type==NcmContentMetaType_Application || cnmt.key.type==NcmContentMetaType_Patch) &&
+    if(linked_package.empty() && destination->IsUsb() && (cnmt.key.type==NcmContentMetaType_Application || cnmt.key.type==NcmContentMetaType_Patch) &&
        std::any_of(cnmt.infos.begin(),cnmt.infos.end(),[](const auto& i){return i.info.content_type==NcmContentType_Program;})){
         nexusapp::Game badge;badge.id=app_id;badge.badge_state=1;
         const auto queued=nexusapp::QueueHomeRefresh(app_id);
@@ -2423,7 +2507,7 @@ Result PresentLinkedRecord(Yati& yati,const ncm::ContentStorageRecord& record,bo
     NcmContentStorage physical{};
     R_TRY(nexusapp::OpenStorage(sd?nexus::Target::Sd:nexus::Target::Internal,physical));
     ON_SCOPE_EXIT(ncmContentStorageClose(&physical));
-    bool all_native=true,all_usb=sd;
+    bool all_native=true,all_usb=sd && !yati.network_sd_links;
     for(const auto& info:infos) {
         R_TRY(yati.pbox->ShouldExitResult());
         u64 expected{};ncmContentInfoSizeToU64(&info,&expected);
@@ -2433,6 +2517,11 @@ Result PresentLinkedRecord(Yati& yati,const ncm::ContentStorageRecord& record,bo
             if(has) {
                 s64 size{};R_TRY(ncmContentStorageGetSizeFromContentId(&physical,&size,&info.content_id));
                 all_native=size>=0 && u64(size)==expected;
+                if(sd && yati.network_sd_links && size==nexus_sdnet::FileBytes){
+                    nexus_sdnet::Member member{};
+                    R_TRY(ncmContentStorageReadContentIdFile(&physical,&member,sizeof(member),&info.content_id,nexus_sdnet::HeaderBytes));
+                    all_native=nexus_sdnet::Valid(member,&info.content_id) && member.size==expected;
+                }
             } else all_native=false;
         }
         if(all_usb) {
@@ -2448,13 +2537,45 @@ Result PresentLinkedRecord(Yati& yati,const ncm::ContentStorageRecord& record,bo
     return 0;
 }
 
+// Native SD and USB records can share a logical storage ID. Confirm the physical
+// descriptor before using an existing HOME record as a network-linked game.
+Result CheckSdNetworkFamily(Yati& yati,const std::vector<ncm::ContentStorageRecord>& home,bool confirm_base){
+    bool linked_base=false;
+    for(const auto& record:home){
+        if(record.storage_id!=NcmStorageId_SdCard && record.storage_id!=NcmStorageId_BuiltInUser)continue;
+        std::vector<NcmContentInfo> infos;
+        auto& db=yati.ncm_db[record.storage_id==NcmStorageId_SdCard];
+        R_TRY(ncm::GetContentInfos(&db,&record.key,infos));
+        for(const auto& info:infos){
+            if(info.content_type!=NcmContentType_Program && info.content_type!=NcmContentType_Data)continue;
+            bool has{};s64 size{};nexus_sdnet::Member m{};
+            if(record.storage_id==NcmStorageId_SdCard){
+                R_TRY(ncmContentStorageHas(&yati.cs,&has,&info.content_id));
+                if(has)R_TRY(ncmContentStorageGetSizeFromContentId(&yati.cs,&size,&info.content_id));
+                if(size==nexus_sdnet::FileBytes){
+                    R_TRY(ncmContentStorageReadContentIdFile(&yati.cs,&m,sizeof(m),&info.content_id,nexus_sdnet::HeaderBytes));
+                    if(nexus_sdnet::Valid(m,&info.content_id)){
+                        if(record.key.type==NcmContentMetaType_Application && info.content_type==NcmContentType_Program)linked_base=true;
+                        continue;
+                    }
+                }
+            }
+            if(yati.diagnostic)yati.diagnostic->text="This game already has parts on another storage route. Keep its base, updates and DLC on the same link destination."_nx;
+            return nexus::Invalid;
+        }
+    }
+    R_UNLESS(!confirm_base || linked_base,nexus::Invalid);
+    return 0;
+}
+
 Result ApplyLinkedFamily(Yati& yati,const std::vector<LinkedPackageSource>& packages,std::vector<LinkedRecord>& rows,
                          nexus::package_reference::Family& family,std::vector<TikCollection>& tickets) {
+    const auto trace=[](const char* stage,Result rc,u64 value=0){if(R_FAILED(rc))nexus::Log(stage,rc,value);return rc;};
     auto* pbox=yati.pbox;
     const auto& chosen=family.records;
     if(yati.outcome)yati.outcome->skipped_records+=rows.size()-chosen.size();
     std::vector<ncm::ContentStorageRecord> home;
-    R_TRY(ns::GetApplicationRecords(family.application,home));
+    R_TRY(trace("sd-link-home-records",ns::GetApplicationRecords(family.application,home),family.application));
     bool has_base=false;
     u32 application_version{};
     std::set<u64> add_ons,needed_add_ons;
@@ -2473,7 +2594,7 @@ Result ApplyLinkedFamily(Yati& yati,const std::vector<LinkedPackageSource>& pack
         const bool patch=record.key.type==NcmContentMetaType_Patch;
         const bool addon=record.key.type==NcmContentMetaType_AddOnContent && needed_add_ons.contains(record.key.id);
         if(!application && !patch && !addon && !chosen.contains({record.key.type,record.key.id}))continue;
-        bool present{};R_TRY(PresentLinkedRecord(yati,record,present));
+        bool present{};R_TRY(trace("sd-link-check-existing",PresentLinkedRecord(yati,record,present),record.key.id));
         if(!present)continue;
         live.push_back(record);
         if(application)has_base=true;
@@ -2487,7 +2608,7 @@ Result ApplyLinkedFamily(Yati& yati,const std::vector<LinkedPackageSource>& pack
         auto& entry=rows[choice.index];auto& row=entry.meta;
         SelectLinkedSource(yati,packages[entry.package]);
         bool skip{};u32 latest{};
-        R_TRY(yati.LinkedInventory(row,latest,skip));
+        R_TRY(trace("sd-link-inventory-preflight",yati.LinkedInventory(row,latest,skip),row.key.id));
         if(!skip) {
             for(const auto& existing:live) {
                 if(existing.storage_id!=NcmStorageId_SdCard || !nexus::SameMetaKey(existing.key,row.key))continue;
@@ -2525,15 +2646,16 @@ Result ApplyLinkedFamily(Yati& yati,const std::vector<LinkedPackageSource>& pack
             if(yati.diagnostic)yati.diagnostic->text="This DLC needs another DLC or a newer game update. Include the required file in the selection."_nx;
             return nexus::Invalid;
         }
-        R_TRY(yati.CheckReuseTicket(row.header,tickets));
+            R_TRY(trace("sd-link-ticket-check",yati.CheckReuseTicket(row.header,tickets),row.key.id));
         // Validate the layouts before reading the selected payloads.
         // Already registered or superseded versions do not need readable source data.
         for(auto& nca:row.ncas) {
             R_TRY(pbox->ShouldExitResult());
-            R_TRY(yati.CheckOriginalPackageLayout(nca,nca.expected_size));
+            R_TRY(trace("sd-link-package-layout",yati.CheckOriginalPackageLayout(nca,nca.expected_size),row.key.id));
         }
         prepared.push_back(choice.index);
     }
+    if(yati.network_sd_links && !prepared.empty())R_TRY(trace("sd-link-family-preflight",CheckSdNetworkFamily(yati,home,false),family.application));
     // A small update and a large base should advance the shared progress bar
     // according to the bytes checked for each title.
     u64 total_content{},checked_content{};
@@ -2549,17 +2671,17 @@ Result ApplyLinkedFamily(Yati& yati,const std::vector<LinkedPackageSource>& pack
         for(auto& nca:row.ncas) {
             ui::ProgressScope member(pbox,1500+nexus::WorkPart(checked_content,total_content,7500),
                 1500+nexus::WorkPart(checked_content+nca.expected_size,total_content,7500));
-            R_TRY(yati.InstallNca(tickets,nca));
+            R_TRY(trace("sd-link-install-content",yati.InstallNca(tickets,nca),row.key.id));
             checked_content+=nca.expected_size;
         }
     }
-    R_TRY(pbox->ShouldExitResult());R_TRY(yati.destination->Validate());
+    R_TRY(pbox->ShouldExitResult());R_TRY(trace("sd-link-destination-validate",yati.destination->Validate(),family.application));
     if(!has_base) {
         if(yati.diagnostic)yati.diagnostic->text="This game needs a readable base. Choose its base file or reconnect its original storage."_nx;
         return nexus::Invalid;
     }
     if(prepared.empty())return 0;
-    R_TRY(yati.ImportTickets(tickets));
+    R_TRY(trace("sd-link-import-tickets",yati.ImportTickets(tickets),family.application));
     yati.defer_reuse_publication=false;
     // Publish only parts accepted by the selected verification mode. Previous versions and packages are
     // retained and every completed part is re-usable if publication is interrupted.
@@ -2568,12 +2690,12 @@ Result ApplyLinkedFamily(Yati& yati,const std::vector<LinkedPackageSource>& pack
         auto& entry=rows[prepared[i]];
         SelectLinkedSource(yati,packages[entry.package]);
         bool skip{};u32 latest{};
-        R_TRY(pbox->ShouldExitResult());R_TRY(yati.LinkedInventory(entry.meta,latest,skip));
+        R_TRY(pbox->ShouldExitResult());R_TRY(trace("sd-link-inventory-publish",yati.LinkedInventory(entry.meta,latest,skip),entry.meta.key.id));
         if(skip) {
             if(yati.diagnostic)yati.diagnostic->text="The installed library changed while linking. Close other installers and retry the selection."_nx;
             return nexus::Invalid;
         }
-        R_TRY(yati.RegisterNcasAndPushRecord(entry.meta,latest));
+        R_TRY(trace("sd-link-register-home-record",yati.RegisterNcasAndPushRecord(entry.meta,latest),entry.meta.key.id));
         if(yati.outcome)++yati.outcome->installed_records;
     }
     return 0;
@@ -3413,8 +3535,67 @@ Result PrepareGameFolderNsp(ui::ProgressBox* p,nexus::Client& usb,u64 generation
     });
 }
 
+// Read container directories and the small content manifests. Do not create
+// registered content, install tickets or save reader routes during discovery.
+Result InspectDirectPlayPackage(source::Base& source,const std::string& path,u64 size,const keys::Keys& keys,
+                                std::vector<nexus::direct_play::Record>& records,std::string& detail){
+    namespace core=nexus::usb_import;
+    records.clear();detail="Could not read the package directory."_nx;
+    R_UNLESS(size && size<=INT64_MAX,nexus::Invalid);
+    const auto kind=nexus::package::Classify(path);
+    const bool cart=kind==nexus::package::Kind::Xci || kind==nexus::package::Kind::Xcz;
+    container::Collections raw,members;
+    if(cart){container::Xci package(&source,size,kind==nexus::package::Kind::Xcz);R_TRY(package.GetCollections(raw));}
+    else {container::Nsp package(&source,size);R_TRY(package.GetCollections(raw));}
+    R_UNLESS(nexus::archive::Prepare(raw,members),nexus::Invalid);
+    detail="Could not read this game's content information."_nx;
+    for(const auto& member:members){
+        NcmContentId id{};
+        if(!nexus::compat::ContentName(member.name,&id))continue;
+        if(!cart && !member.name.ends_with(".cnmt.nca") && !member.name.ends_with(".cnmt.ncz"))continue;
+        R_UNLESS(member.offset>=0 && member.size>=s64(sizeof(nca::Header)) && u64(member.offset)<=size && u64(member.size)<=size-u64(member.offset),nexus::Invalid);
+        nca::Header encrypted{},header{};
+        R_TRY(source.Read2(&encrypted,member.offset,sizeof(encrypted)));
+        R_TRY(nca::DecryptHeader(&encrypted,keys,header));
+        R_UNLESS(header.IsValid(),nexus::Invalid);
+        if(header.content_type!=nca::ContentType_Meta)continue;
+        const auto read_stored=[&](u64 at,void* dst,size_t n)->Result{
+            R_UNLESS(at<=u64(member.size) && n<=u64(member.size)-at,nexus::Invalid);
+            return source.Read2(dst,member.offset+static_cast<s64>(at),n);
+        };
+        const bool compressed=member.name.ends_with(".ncz");
+        std::vector<u8> decoded;
+        if(compressed){
+            R_UNLESS(header.size>=sizeof(header) && header.size<=core::MaxMetaBytes,nexus::Invalid);
+            decoded.reserve(header.size);
+            const auto append=[&](const void* data,size_t n)->Result{
+                R_UNLESS(n<=header.size-decoded.size(),nexus::Invalid);
+                const auto* bytes=static_cast<const u8*>(data);decoded.insert(decoded.end(),bytes,bytes+n);return 0;
+            };
+            R_TRY(nexus::linked_ncz::Decode(member.size,header.size,read_stored,append,CryptLinkedNcz));
+            R_UNLESS(decoded.size()==header.size,nexus::Invalid);
+        }else{R_UNLESS(header.size==u64(member.size),nexus::Invalid);}
+        std::vector<u8> cnmt;std::string reason;
+        R_TRY(nexusapp::ReadArchiveCnmt(keys,header.size,header,[&](u64 at,void* dst,size_t n)->Result{
+            if(!compressed)return read_stored(at,dst,n);
+            R_UNLESS(at<=decoded.size() && n<=decoded.size()-at,nexus::Invalid);
+            std::memcpy(dst,decoded.data()+at,n);return 0;
+        },cnmt,reason));
+        core::Meta meta{};
+        if(!reason.empty() || !core::ParseCnmt(cnmt,meta,reason,true,true) || meta.id!=header.program_id){
+            if(!reason.empty())detail=reason;
+            return nexus::Invalid;
+        }
+        R_UNLESS(records.size()<4096,nexus::Invalid);
+        records.push_back({meta.application_id,meta.id,meta.version,meta.type});
+    }
+    R_UNLESS(!records.empty(),nexus::Invalid);
+    detail.clear();return 0;
+}
+
 Result LinkUsbPackageSet(ui::ProgressBox* pbox,const std::vector<LinkedPackageSource>& packages,
                          const ConfigOverride& config,u64 expected_application) {
+    const auto trace=[](const char* stage,Result rc,u64 value=0){if(R_FAILED(rc))nexus::Log(stage,rc,value);return rc;};
     nexus::diagnostics::Operation operation("link-usb-game");
     if(config.diagnostic)config.diagnostic->Clear();
     if(config.outcome)*config.outcome={};
@@ -3436,14 +3617,14 @@ Result LinkUsbPackageSet(ui::ProgressBox* pbox,const std::vector<LinkedPackageSo
         for(size_t i=0;i<packages.size();++i) {
             R_TRY(pbox->ShouldExitResult());
             const auto& part=packages[i];SelectLinkedSource(*yati,part);
-            auto& entries=directories[i];R_TRY(ReadLinkedPackage(*yati,part,entries));
+            auto& entries=directories[i];R_TRY(trace("sd-link-read-package",ReadLinkedPackage(*yati,part,entries),i));
             R_UNLESS(entries.size()<=65536-entry_count,nexus::Invalid);entry_count+=entries.size();
             for(const auto& item:entries) {
                 R_UNLESS(item.name.size()<=8U*1024*1024-name_bytes,nexus::Invalid);
                 name_bytes+=item.name.size();
             }
             std::vector<TikCollection> found;
-            R_TRY(yati->ParseTicketsIntoCollection(found,entries,true));
+            R_TRY(trace("sd-link-parse-tickets",yati->ParseTicketsIntoCollection(found,entries,true),i));
             for(auto& ticket:found) {
                 auto old=std::ranges::find_if(tickets,[&](const auto& value){return !memcmp(&value.rights_id,&ticket.rights_id,sizeof(ticket.rights_id));});
                 if(old==tickets.end())tickets.push_back(std::move(ticket));
@@ -3465,7 +3646,7 @@ Result LinkUsbPackageSet(ui::ProgressBox* pbox,const std::vector<LinkedPackageSo
                 R_UNLESS(++meta_count<=4096,nexus::Invalid);
                 CnmtCollection row{NcaCollection{item}};
                 row.type=NcmContentType_Meta;
-                R_TRY(yati->InstallCnmtNca(tickets,row,directories[i]));
+                R_TRY(trace("sd-link-parse-cnmt",yati->InstallCnmtNca(tickets,row,directories[i]),i));
                 const auto app=ApplicationId(row);
                 if(!app || (expected_application && expected_application!=app) || (family.application && family.application!=app)) {
                     if(yati->diagnostic)yati->diagnostic->text="These files belong to different games. Select the base, update and DLC for one game."_nx;
@@ -3488,7 +3669,19 @@ Result LinkUsbPackageSet(ui::ProgressBox* pbox,const std::vector<LinkedPackageSo
         }
         R_UNLESS(!rows.empty(),Result_YatiNcaNotFound);
         R_TRY(ApplyLinkedFamily(*yati,packages,rows,family,tickets));
-        for(const auto& part:packages)nexus::Log("record-linked-package",nexusapp::RememberLinkedSource(family.application,part.path),family.application);
+        if(yati->network_sd_links){
+            std::vector<ncm::ContentStorageRecord> registered;
+            R_TRY(ns::GetApplicationRecords(family.application,registered));
+            R_TRY(CheckSdNetworkFamily(*yati,registered,true));
+        }else{
+            for(const auto& part:packages)nexus::Log("record-linked-package",nexusapp::RememberLinkedSource(family.application,part.path),family.application);
+        }
+        // Refresh once after the entire family is confirmed, including an already-linked game.
+        nexusapp::Game badge;badge.id=family.application;badge.badge_state=yati->network_sd_links?-1:1;
+        const auto queued=nexusapp::QueueHomeRefresh(badge.id);
+        auto painted=nexusapp::UpdateHomeBadge(badge,badge.badge_state);
+        if(badge.badge_state>=0 && R_SUCCEEDED(painted) && R_SUCCEEDED(queued))painted=nexusapp::FinishHomeRefresh(badge.id);
+        nexus::Log("direct-play-home-badge",R_FAILED(painted)?painted:queued,badge.id);
         return 0;
     };
     const auto rc=run();

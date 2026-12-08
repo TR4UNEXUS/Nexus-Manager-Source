@@ -1,6 +1,7 @@
 #include "nexus/localize.hpp"
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/usb_import_scan.hpp"
+#include "nexus/read_archive_cnmt.hpp"
 #include "nexus/title_catalogue.hpp"
 #include "nexus/usb_import_scan_core.hpp"
 #include "nexus/usb_import_diagnostic.hpp"
@@ -182,43 +183,9 @@ struct Session {
 };
 
 Result ReadCnmt(Session& s,const File& file,const nca::Header& header,std::vector<u8>& raw,std::string& reason){
-    reason="Metadata uses an unsupported or damaged filesystem layout."_nx;
-    if(es::IsRightsIdValid(header.rights_id)){reason="The content metadata itself requires an unavailable title-key reader."_nx;return 0;}
-    for(size_t index=0;index<NCA_SECTION_TOTAL;++index){
-        const auto& fs=header.fs_header[index];const auto& section=header.fs_table[index];
-        if(!section.IsValid())continue;
-        if(!fs.IsValid()||fs.fs_type!=nca::FileSystemType_PFS0||fs.hash_type!=nca::HashType_HierarchicalSha256||
-            section.GetOffset()<sizeof(header)||section.GetOffsetEnd()<=section.GetOffset()||section.GetOffsetEnd()>file.size)continue;
-        u8 fs_hash[32]{};sha256CalculateHash(fs_hash,&fs,sizeof(fs));
-        if(std::memcmp(fs_hash,&header.fs_header_hash[index],sizeof(fs_hash)))continue;
-        const auto& layer=fs.hash_data.hierarchical_sha256_data.pfs0_layer;
-        if(fs.hash_data.hierarchical_sha256_data.layer_count!=2||layer.size<16||!core::Range(layer.offset,layer.size,section.GetSize()))continue;
-        const bool encrypted=fs.encryption_type==nca::EncryptionType_AesCtr||fs.encryption_type==nca::EncryptionType_AesCtrSkipLayerHash;
-        if(!encrypted&&fs.encryption_type!=nca::EncryptionType_None)continue;
-        auto decrypted=header;
-        if(encrypted){
-            if(header.kaek_index>=3||header.GetKeyGeneration()>0x20)continue;
-            const auto rc=nca::DecryptKeak(s.keys,decrypted);
-            if(R_FAILED(rc)){reason="The system could not decrypt this metadata's content-key generation."_nx;continue;}
-        }
-        const auto read=[&](u64 offset,size_t size,std::vector<u8>& out)->Result{
-            R_UNLESS(size<=core::MaxMetaBytes&&core::Range(offset,size,layer.size),nexus::Invalid);
-            const u64 absolute=section.GetOffset()+layer.offset+offset,aligned=encrypted?absolute&~u64{15}:absolute,pad=absolute-aligned;
-            R_UNLESS(core::Range(aligned,size+pad,file.size),nexus::Invalid);out.resize(size+pad);
-            R_TRY(s.Read(file.path,aligned,out.data(),out.size()));
-            if(encrypted){u8 ctr[16]{};crypto::SetCtr(ctr,fs.section_ctr,aligned);Aes128CtrContext ctx;aes128CtrContextCreate(&ctx,decrypted.key_area[2].area,ctr);aes128CtrCrypt(&ctx,out.data(),out.data(),out.size());}
-            if(pad)out.erase(out.begin(),out.begin()+pad);
-            return 0;
-        };
-        std::vector<u8> table;R_TRY(read(0,16,table));if(std::memcmp(table.data(),"PFS0",4))continue;
-        const auto count=core::Read<u32>(table,4),strings=core::Read<u32>(table,8);
-        const u64 table_size=16+u64(count)*24+strings;
-        if(!count||count>1024||table_size>65536||table_size>layer.size)continue;
-        R_TRY(read(0,table_size,table));u64 offset{},size{};
-        if(!core::FindCnmt(table,layer.size,offset,size))continue;
-        R_TRY(read(offset,size,raw));reason.clear();return 0;
-    }
-    return 0;
+    return ReadArchiveCnmt(s.keys,file.size,header,[&](u64 at,void* dst,size_t size){
+        return s.Read(file.path,at,dst,size);
+    },raw,reason);
 }
 
 bool MakeRecord(const core::Meta& meta,const File& file,yati::ExistingUsbRecord& result){
@@ -310,7 +277,7 @@ Result NativeRecord(Session& s,const yati::ExistingUsbRecord& record,NcmStorageI
         nexus::repair::Image image;R_TRY(s.ReadSd(path,image,1024*1024));
         if(!image.exists||image.data.size()<sizeof(nexus_badge::Header)){healthy=false;continue;}
         nexus_badge::Header header{};memcpy(&header,image.data.data(),sizeof(header));const auto dimension=variant?174u:256u;
-        if(!nexus_badge::Valid(header,application,image.data.size())||header.dimension!=dimension||header.flags!=3){healthy=false;continue;}
+        if(!nexus_badge::Valid(header,application,image.data.size())||header.dimension!=dimension||header.flags<3){healthy=false;continue;}
         const auto* jpeg=image.data.data()+sizeof(header);u8 hash[32]{};sha256CalculateHash(hash,jpeg,header.jpeg_size);
         if(memcmp(hash,header.jpeg_hash,sizeof(hash))||!nexus_badge::Jpeg(jpeg,header.jpeg_size,dimension))healthy=false;
     }

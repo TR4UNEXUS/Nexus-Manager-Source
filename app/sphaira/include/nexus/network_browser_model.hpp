@@ -12,7 +12,7 @@ inline constexpr size_t PageSize=7;
 inline constexpr size_t MaxSelection=64;
 enum class Kind {Folder,File,Action};
 struct SelectedFile {std::string path;std::uint64_t size{};};
-struct Row {std::string name,detail;Kind kind{Kind::File};std::function<void()> activate;std::string selection_path{};std::uint64_t selection_size{};};
+struct Row {std::string name,detail;Kind kind{Kind::File};std::function<void()> activate;std::string selection_path{};std::uint64_t selection_size{};std::function<void()> scan_folder{};};
 // UI-thread state only. Folder readers prepare rows in a worker and publish
 // them in ProgressBox's completion callback, never from that worker.
 struct Model {

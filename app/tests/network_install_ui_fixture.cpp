@@ -79,7 +79,7 @@ struct SidebarEntryCallback:Row{
     SidebarEntryCallback(std::string label,std::function<void()> callback,const char* info):SidebarEntryCallback(std::move(label),std::move(callback),std::string(info)){}
 };
 struct SidebarEntryArray:Row{using Items=std::vector<std::string>;template<class F>SidebarEntryArray(const char*,Items,F,int,const char*){}};
-struct SidebarEntryBool:Row{SidebarEntryBool(const char*,bool,std::function<void(bool&)>,const char*){}};
+struct SidebarEntryBool:Row{SidebarEntryBool(const char* name,bool,const char*){label=name;}SidebarEntryBool(const char*,bool,std::function<void(bool&)>,const char*){}};
 struct SidebarEntryTextInput:Row{std::string value;SidebarEntryTextInput(const char* label,const std::string& value,const char*,const char*,int,int,const char*):value(value){this->label=label;}const std::string& GetValue()const{return value;}void SetValue(std::string next){value=std::move(next);}};
 struct SidebarEntryTextBase:Row{std::string value;SidebarEntryTextBase(const char* label,const std::string& value,std::function<void()> callback,const char*):value(value){this->label=label;this->callback=std::move(callback);}void SetValue(std::string next){value=std::move(next);}};
 struct Sidebar{
@@ -115,6 +115,8 @@ namespace sphaira {
 namespace utils{std::string formatSizeStorage(u64 size){return std::to_string(size)+" bytes";}}
 namespace ui::menu::network {struct Browser{std::shared_ptr<nexus::network::browser::Model> model;explicit Browser(std::shared_ptr<nexus::network::browser::Model> state):model(std::move(state)){}};}
 struct App {
+    bool m_skip_rsa_header_fixed_key_verify{};
+    static App* GetApp(){static App app;return &app;}
     static inline std::unique_ptr<ui::Sidebar> sidebar;static inline std::unique_ptr<ui::OptionBox> option;static inline std::unique_ptr<ui::ProgressBox> progress;
     static inline std::shared_ptr<nexus::network::browser::Model> browser;static inline bool browser_active{};static inline unsigned browser_pushes{};
     static bool IsApplet(){return state::applet;}static void Notify(const std::string&){}
@@ -178,9 +180,9 @@ bool SavedEndpoint(const Connection& c){return std::any_of(state::connections.be
 bool KnownPassword(const Connection& c,std::string& password){return session_passwords.Find(c,password);}
 Result SavePassword(const Connection&,const std::string&){return 0;}
 Result Forget(const Connection& c){std::erase_if(state::connections,[&](const auto& row){return row.name==c.name;});session_passwords.Forget(c);return 0;}
-void EditConnectionAfterFailure(const Connection&,bool);
-void BrowseServerShares(Connection,const std::string&,bool){}
-void DiscoverNetwork(bool,const std::string&){++state::discovery;}
+void EditConnectionAfterFailure(const Connection&,Purpose);
+void BrowseServerShares(Connection,const std::string&,Purpose){}
+void DiscoverNetwork(Purpose,const std::string&){++state::discovery;}
 class CopyIO {
     SessionPtr session;ProgressBox* progress;
 public:
@@ -189,7 +191,8 @@ public:
     Result List(bool usb,const std::string& path,std::vector<std::string>& names){assert(!usb);R_TRY(progress->ShouldExitResult());R_TRY(state::source_error);for(const auto& [name,item]:state::files)if(Parent(name)==path)names.push_back(Leaf(name));return 0;}
 };
 void Browse(SessionPtr,const std::string&,BrowserState state={});
-void Locations(const std::string&,bool);
+void Locations(const std::string&,Purpose);
+void BrowseGameFolders(SessionPtr,const std::string&,BrowserState){assert(false);}
 void Destination(SessionPtr,const std::string&,const std::string&,size_t=0){++state::copies;}
 // FUNCTIONS_PRODUCTION
 }
@@ -214,7 +217,7 @@ void Reset(){
     state::files={{"/game.nsp",{"/game.nsp",1024,false,{}}},{"/notes.txt",{"/notes.txt",1024,false,{}}},{"/compressed.nsz",{"/compressed.nsz",1024,false,{}}},{"/folder",{"/folder",0,true,{}}}};
 }
 void OpenBrowse(const std::string& protocol="SMB"){
-    sphaira::ui::menu::nexusmenu::Menu menu;menu.OpenSources();assert(App::sidebar->title=="Install games");assert(!App::Has("SMB")&&!App::Has("NFS")&&App::sidebar->entries.size()==5);DisplayNetworkLocations();
+    sphaira::ui::menu::nexusmenu::Menu menu;menu.OpenSources();assert(App::sidebar->title=="Install games");assert(!App::Has("SMB")&&!App::Has("NFS")&&App::sidebar->entries.size()==6);DisplayNetworkLocations();
     assert(App::sidebar->title=="SMB / NFS");assert(App::Has("Add "+protocol+" location"));
     assert(App::Has("["+protocol+"] "+(protocol=="SMB"?"Office NAS":"Linux NAS")));assert(App::Has(protocol=="SMB"?"[NFS] Linux NAS":"[SMB] Office NAS"));
     App::Select("["+protocol+"] "+(protocol=="SMB"?"Office NAS":"Linux NAS")); // saved location connects immediately
@@ -228,20 +231,20 @@ void Preflight(const std::string& destination){Pick();App::Select(destination);a
 int main(){
     // Home SMB/NFS is a general browser; packages still install directly,
     // while unrelated files remain available for normal file browsing.
-    Reset();Connect(state::connections.front(),"test-session-only",false);App::Run();App::Run();
+    Reset();Connect(state::connections.front(),"test-session-only",Purpose::Browse);App::Run();App::Run();
     assert(App::Has("notes.txt")&&App::Has("game.nsp")&&App::Has("folder"));
     App::Select("game.nsp");assert(App::Has("Install picked file"));
     // Install Games stays local-only, including after saving another NAS.
     Reset();sphaira::ui::menu::nexusmenu::Menu owner;owner.OpenSources();
-    assert(App::sidebar->entries.size()==5);
-    const std::vector<std::string> expected{"SD card","USB drive","Import from PC","Direct NSP Link","Import shared USB library"};
+    assert(App::sidebar->entries.size()==6);
+    const std::vector<std::string> expected{"SD card","USB drive","Import from PC","Direct Play","Import shared USB library","Allow modified game headers"};
     for(size_t i=0;i<expected.size();++i)assert(App::sidebar->entries[i]->label==expected[i]);
     assert(App::sidebar->entries[2]->info=="Add games you copied with Direct Play USB or installed with Nexus Manager for PC to your HOME Menu. Keep the USB files in place.");
-    assert(App::sidebar->entries[3]->info=="Link NSPs or game folders on USB, including updates and DLC. Each game gets its own HOME icon and plays from USB.");
-    App::Select("Direct NSP Link");assert(owner.direct_opens==1&&!owner.source_choices);
+    assert(App::sidebar->entries[3]->info=="Choose a folder and scan it for games, updates and DLC to link to HOME.");
+    App::Select("Direct Play");assert(owner.direct_opens==1&&!owner.source_choices);
     App::Select("Import from PC");assert(sphaira::nexusapp::pc_import_opens==1);
     Connection shortcut{"Quick NAS","SMB","192.168.1.50","Games","",""};Save(shortcut);
-    App::sidebar->OnFocusGained();assert(App::sidebar->entries.size()==5&&!App::Has("[SMB] Quick NAS"));
+    App::sidebar->OnFocusGained();assert(App::sidebar->entries.size()==6&&!App::Has("[SMB] Quick NAS"));
     App::Select("SD card");assert(owner.source_choices==1&&!owner.usb);App::sidebar->OnFocusGained();App::Select("USB drive");assert(owner.source_choices==2&&owner.usb);
     // The dedicated network manager owns saved servers and refreshes on return.
     DisplayNetworkLocations();assert(App::Has("[SMB] Quick NAS")&&App::Has("[NFS] Linux NAS"));
@@ -296,11 +299,11 @@ int main(){
     Reset();state::applet=true;DisplayNetworkInstallLocations("SMB");assert(App::option&&!App::sidebar&&!App::progress&&!state::opens);
     Reset();DisplayNetworkInstallLocations("FTP");assert(App::option&&!App::sidebar&&!App::progress);
     Reset();DisplayNetworkInstallLocations("SMB");assert(App::Has("Scan for SMB servers"));App::Select("Scan for SMB servers");assert(state::discovery==1&&!state::installs&&!state::copies);
-    Reset();state::connect_error=Fault;Connect(state::connections.front(),"session-only-password",true);App::Run();assert(App::option&&!App::progress&&!state::installs&&!state::copies&&state::opens==1&&state::closes==1);
-    Reset();Connect(state::connections.front(),"",true);App::Run(true);assert(App::option&&!App::progress&&!state::installs&&!state::opens);
-    Reset();state::active_transfer=true;Connect(state::connections.front(),"",true);App::Run();assert(App::option&&!App::progress&&!state::installs&&!state::opens);
-    Reset();Connect(state::connections.front(),"",true);App::Run();state::source_error=Fault;App::Run();assert(App::option&&!App::progress&&!state::installs&&!state::copies&&state::unmounts==1&&state::closes==1);
-    Reset();auto session=std::make_shared<Session>();session->mount="nexusnet1:/";session->name="NAS";session->protocol="SMB";session->installing=true;Browse(session,"/folder");App::Run();assert(App::Has("No supported game files in this folder")&&!App::Has("Copy this folder to USB"));
+    Reset();state::connect_error=Fault;Connect(state::connections.front(),"session-only-password",Purpose::Install);App::Run();assert(App::option&&!App::progress&&!state::installs&&!state::copies&&state::opens==1&&state::closes==1);
+    Reset();Connect(state::connections.front(),"",Purpose::Install);App::Run(true);assert(App::option&&!App::progress&&!state::installs&&!state::opens);
+    Reset();state::active_transfer=true;Connect(state::connections.front(),"",Purpose::Install);App::Run();assert(App::option&&!App::progress&&!state::installs&&!state::opens);
+    Reset();Connect(state::connections.front(),"",Purpose::Install);App::Run();state::source_error=Fault;App::Run();assert(App::option&&!App::progress&&!state::installs&&!state::copies&&state::unmounts==1&&state::closes==1);
+    Reset();auto session=std::make_shared<Session>();session->mount="nexusnet1:/";session->name="NAS";session->protocol="SMB";session->purpose=Purpose::Install;Browse(session,"/folder");App::Run();assert(App::Has("No supported game files in this folder")&&!App::Has("Copy this folder to USB"));
     session.reset();RunQueueUiTests();
     for(const auto& protocol:{"SMB","NFS"}){
         Reset();OpenBrowse(protocol);Preflight("Tickets + link existing files");

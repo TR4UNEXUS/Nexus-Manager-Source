@@ -1,3 +1,4 @@
+#include "nexus/direct_play_picker.hpp"
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <algorithm>
 #include <cassert>
@@ -89,6 +90,22 @@ int main(){
     TouchInfo idle;assert(selection->marked.size()==MaxSelection);selection->selected=69;queue_browser.Update(&controller,&idle);
     assert(queue_browser.actions.at(Button::Y).hint=="64 file limit");
     selection->SetSelectionAction({});queue_browser.Update(&controller,&idle);assert(selection->marked.empty()&&!queue_browser.actions.contains(Button::Y)&&!queue_browser.actions.contains(Button::R)&&queue_browser.actions.at(Button::X).hint=="Refresh");
+    std::vector<std::string> scanned,opened;
+    auto picker=std::make_shared<Model>();
+    auto open=[&](const auto& path){opened.push_back(path);};
+    auto scan=[&](const auto& path){scanned.push_back(path);};
+    auto picker_rows=nexus::direct_play::FolderRows("/",{{"/Games",0,true}},open,scan);
+    picker->Replace("Direct Play","/",std::move(picker_rows),"","");
+    Browser folder_picker(picker);
+    Press(folder_picker,Button::DOWN);
+    assert(folder_picker.actions.at(Button::Y).hint=="Scan folder");
+    Press(folder_picker,Button::Y);assert(scanned==std::vector<std::string>{"/Games"} && opened.empty());
+    Press(folder_picker,Button::A);assert(opened==scanned);
+    Press(folder_picker,Button::UP);
+    assert(!folder_picker.actions.contains(Button::Y));
+    Press(folder_picker,Button::A);assert(scanned.back()=="/");
+    picker->Replace("Direct Play","/Games",nexus::direct_play::FolderRows("/Games",{},open,scan),"","");
+    Press(folder_picker,Button::A);assert(scanned.size()==3 && scanned.back()=="/Games");
     std::cout<<"Full-screen production browser: controller/touch navigation, page bounds, refresh/back, white full-width drawing, long filenames, empty folders and retained selection passed\n";
     std::cout<<"Network browser queue selection: Switch actions, touch checkboxes, cross-folder reviewed sizes, completion removal, 64-file cap and no stale file-manager actions passed\n";
 }

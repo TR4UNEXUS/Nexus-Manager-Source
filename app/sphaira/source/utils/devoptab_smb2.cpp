@@ -124,6 +124,15 @@ bool Device::Mount() {
         }
     }
 
+    if(config.extra.contains("host") && config.extra.contains("share")){
+        smb2_set_version(smb2,SMB2_VERSION_ANY);
+        const bool guest=config.user.empty() && config.pass.empty();
+        const char* user=guest && config.extra.contains("named_guest")?"Guest":config.user.c_str();
+        smb2_set_user(smb2,user);
+        smb2_set_password(smb2,guest && !config.extra.contains("named_guest")?nullptr:config.pass.c_str());
+        mounted=smb2_connect_share(smb2,config.extra.at("host").c_str(),config.extra.at("share").c_str(),nullptr)==0;
+        return mounted;
+    }
     // due to a bug in old sphira, i incorrectly prepended the url with smb:// rather than smb2://
     auto url = this->config.url;
     if (!url.ends_with('/')) {
@@ -406,7 +415,12 @@ Result MountSmb2All() {
 Result common::ConnectSmbShare(const common::MountConfig& config, fs::FsPath& mount, std::string& detail) {
     std::unique_ptr<common::MountDevice> device = std::make_unique<Device>(config);
     detail = "Could not connect to the SMB share. Check the server address, share name, username, password and domain. The server must allow SMB2 or SMB3, and both devices must be on the same network."_nx;
-    R_UNLESS(device->Mount(), MAKERESULT(Module_Libnx, LibnxError_IoError));
+    if(!device->Mount()){
+        R_UNLESS(config.user.empty() && config.pass.empty(),MAKERESULT(Module_Libnx, LibnxError_IoError));
+        auto guest=config;guest.extra["named_guest"]="1";
+        device=std::make_unique<Device>(guest);
+        R_UNLESS(device->Mount(),MAKERESULT(Module_Libnx, LibnxError_IoError));
+    }
     detail = "Too many network locations are open. Close the other network browsers and try again."_nx;
     R_UNLESS(common::MountNetworkSession(std::move(device), config, sizeof(File), sizeof(Dir), mount), MAKERESULT(Module_Libnx, LibnxError_IoError));
     detail.clear();

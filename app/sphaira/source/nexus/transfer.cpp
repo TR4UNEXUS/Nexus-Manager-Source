@@ -8,6 +8,7 @@
 #include "nexus/transfer_activity.hpp"
 #include "nexus/library_exchange.hpp"
 #include "nexus/direct_upload.hpp"
+#include "nexus/paired_network_explorer.hpp"
 #include "nexus/mods.hpp"
 #include "nexus/mod_contents.hpp"
 #include "nexus/paired_files.hpp"
@@ -400,6 +401,7 @@ void Stop(){
     sphaira::nexusapp::exchange::CancelPendingRemoval();
     directupload::links.CancelPending();
     pairedcleanup::Reset();
+    sphaira::devoptab::ClearPairedNetwork();
     sphaira::nexusmanager::ResetSaveReceipt();
     if(ftpOpen)sphaira::ftpsrv::Exit();
     if(mtpOpen)sphaira::libhaze::Exit();
@@ -445,6 +447,16 @@ Result RunPairedGameRemoval(sphaira::ui::ProgressBox* p, const sphaira::nexusapp
         status=result;
     }
     nexus::Log("pc-paired-game-delete",rc,item.application);
+    return rc;
+}
+Result PairedNetwork(sphaira::ui::ProgressBox* p,const std::string& request,u64 generation,std::string& detail){
+    R_UNLESS(mode==Mode::PairedWifi && directupload::links.Busy() && lifecycle::CanPoll(),Bad);
+    pairedRemovalWorker=true;ON_SCOPE_EXIT(pairedRemovalWorker=false);
+    const auto rc=sphaira::devoptab::RunNetworkExplorer(p,request,generation,detail);
+    if(R_SUCCEEDED(rc) && request.size()>41 && request.compare(32,9,"|NASLINK|")==0){
+        const auto refresh=sphaira::nexusapp::exchange::PrepareConnection(p,generation);
+        if(R_FAILED(refresh))nexus::Log("pc-network-link-library-refresh",refresh);
+    }
     return rc;
 }
 Result PairedSave(sphaira::ui::ProgressBox* p,const std::string& request,std::string& detail){
@@ -702,6 +714,28 @@ bool PairedTransfer(std::string_view op,std::string_view relative,uint64_t size,
     if(exchange::PairedRemovalBusy()||exchange::WifiReviewPending()||directupload::links.Busy()){
         if(game||op=="CLEANSCAN"||op=="CLEANAPPLY")return send("BUSY\n",5);
         return false;
+    }
+    if(op=="NASCAPS" && size==0 && mode==Mode::PairedWifi && lifecycle::CanPoll() && sphaira::devoptab::PairedNetworkAvailable())
+        return sphaira::devoptab::PairedNetworkSdAvailable()?send("NASDIR2 SDNET1\n",15):send("NASDIR2\n",8);
+    if(op=="NASROOTS" || op=="NASDIR2" || op=="NASDIR" || op=="NASSCAN" || op=="NASLINK" || op=="NASRESULT"){
+        if(size || mode!=Mode::PairedWifi || !lifecycle::CanPoll())return false;
+        if(!sphaira::devoptab::PairedNetworkAvailable())return send("UNSUPPORTED\n",12);
+        const auto nonce=relative.substr(0,32);
+        if(nonce.size()!=32 || nonce.find_first_not_of("0123456789abcdef")!=nonce.npos || relative.size()>740)return false;
+        if(op=="NASRESULT"){
+            if(relative!=nonce)return false;
+            auto data=sphaira::devoptab::NetworkReport(nonce);
+            if(data.empty())return false;
+            auto header="DATA "+std::to_string(data.size())+"\n";
+            return send(header.data(),header.size()) && send(data.data(),data.size());
+        }
+        if(op=="NASROOTS" ? relative!=nonce : relative.size()<34 || relative[32]!='|')return false;
+        std::scoped_lock lock(queueMutex);
+        if(installBusy||ftpStream||!jobs.empty())return send("BUSY\n",5);
+        directupload::Link job{};
+        job.network_job=true;job.network_read=op!="NASLINK";job.generation=pairedUsbGeneration.load();
+        job.folder=std::string(nonce)+"|"+std::string(op)+"|"+std::string(relative.size()>32?relative.substr(33):std::string_view{});
+        return directupload::links.Start(nonce,job) && send("ACCEPTED\n",9);
     }
     if(op=="SAVERESULT" || op=="SAVEFILES" || op=="SAVESCAN" || op=="SAVEOPTIONS" || op=="SAVEBACK" || op=="SAVERESTORE"){
         if(size || mode!=Mode::PairedWifi || !lifecycle::CanPoll() || relative.size()<32 || relative.size()>220)return false;

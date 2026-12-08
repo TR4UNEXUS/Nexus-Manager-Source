@@ -440,7 +440,7 @@ Result ImportUsbLibrary(ui::ProgressBox* p,const UsbImportScan& scan,UsbImportRe
         // receipt survives reboot; failure never undoes a verified install.
         auto badge=QueueHomeRefresh(application);
         if(R_SUCCEEDED(badge)){Game game;game.id=application;game.badge_state=1;badge=UpdateHomeBadge(game);if(R_SUCCEEDED(badge))badge=FinishHomeRefresh(application);}
-        if(R_FAILED(badge))report_entry(0,"HOME icon refresh pending for "_nx+std::to_string(application)+". Use Refresh HOME USB icons after restarting."_nx);
+        if(R_FAILED(badge))report_entry(0,"HOME icon refresh pending for "_nx+std::to_string(application)+". Use Refresh HOME game icons after restarting."_nx);
     }
     for(const auto& row:scan.titles)if(!handled.contains(&row)){++out.skipped;report_entry(row.record.application_id,"Not attempted: "_nx+Label(row)+" - import stopped before this title completed. Scan again after recovery/restart."_nx);}
     const auto failure_context=out.detail;

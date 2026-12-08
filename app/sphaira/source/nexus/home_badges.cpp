@@ -3,12 +3,19 @@
 #include "adapter.hpp"
 #else
 #include "nexus/home_badges.hpp"
+#include "nexus/usb_import_scan.hpp"
+#include "nexus/network_sd_member.hpp"
+#include "nexus/network_play_route.hpp"
+#include "yati/nx/ncm.hpp"
+#include "yati/nx/ns.hpp"
+#include "defines.hpp"
 #include "nexus/manager.hpp"
 #include "nexus/bootstrap.h"
 #include "image.hpp"
 #endif
 #include "nexus/badge_format.hpp"
 #include "nexus/badge_pixels.hpp"
+#include "nexus/direct_play_badge.hpp"
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -16,6 +23,9 @@
 namespace sphaira::nexusapp {
 namespace {
 constexpr Result Invalid=nexus::Invalid;
+#ifndef NEXUS_BADGE_HELPER
+#include "direct_play_badge_source.inc"
+#endif
 struct NativePath {char value[FS_MAX_PATH]{};explicit NativePath(const char* p){snprintf(value,sizeof(value),"%s",p);}};
 struct Sd {
     FsFileSystem fs{};
@@ -105,18 +115,23 @@ Result EnableHomeBadges(bool enable){
     else {FsDirEntryType type{};if(R_FAILED(sd.Entry(path,type)))R_TRY(sd.WriteNew(path,"B2",2));}
     return fsFsCommit(&sd.fs);
 }
-Result UpdateHomeBadge(const Game& game){
+Result UpdateHomeBadge(const Game& game,int& state){
+    state=game.badge_state;
     // Unknown/disconnected scans retain the last verified badge. NRO rows
     // have no HOME tile and do not get an invented title ID.
-    if(!game.homebrew_path.empty() || !nexus_badge::Title(game.id) || game.badge_state<0)return 0;
+    if(!game.homebrew_path.empty() || !nexus_badge::Title(game.id))return 0;
+#ifndef NEXUS_BADGE_HELPER
+    if(state!=2)R_TRY(ResolveHomeBadge(game.id,state));
+#endif
+    if(state<0)return 0;
     // Disabling cosmetic badges must not turn missing/corrupt original
     // control data into an apparent successful HOME refresh.
-    if(game.badge_state>0)R_TRY(VerifyControl(game.id));
+    if(state>0)R_TRY(VerifyControl(game.id));
     Sd sd;R_TRY(sd.Open());
     FsDirEntryType type{};
     if(R_SUCCEEDED(sd.Entry("/atmosphere/usb_badges/disabled",type)))return 0;
     char path[96];
-    if(game.badge_state==0){
+    if(state==0){
         bool removed=false;
         for(unsigned v=0;v<2;++v){Path(path,sizeof(path),game.id,v);
             FsDirEntryType entry{};if(R_SUCCEEDED(sd.Entry(path,entry)))removed=true;
@@ -133,7 +148,7 @@ Result UpdateHomeBadge(const Game& game){
             const unsigned dimension=variant?174:256;
             nexus_badge::Header h{};memcpy(h.magic,"NXUBDG1",8);h.version=1;h.header_size=sizeof(h);
             h.title=game.id;h.original_size=original_size;h.dimension=dimension;
-            h.flags=game.badge_state==2?2:3; // 1=B1 game, 2=USB homebrew, 3=B2 game
+            h.flags=state==1?3:static_cast<unsigned>(state);
             sha256CalculateHash(h.original_hash,data->icon,original_size);
             Path(path,sizeof(path),game.id,variant);
             // Do not decode/re-encode an unchanged, validated cache.
@@ -154,7 +169,11 @@ Result UpdateHomeBadge(const Game& game){
             auto image=ImageLoadIcon({data->icon,original_size});
             R_UNLESS(!image.data.empty(),Invalid);
             if(image.w!=static_cast<int>(dimension) || image.h!=static_cast<int>(dimension))image=ImageResize(image.data,image.w,image.h,dimension,dimension);
-            R_UNLESS(nexus_badge::Overlay(image.data.data(),image.data.size(),dimension),Invalid);
+            const auto style=static_cast<nexus_badge::Style>(h.flags);
+            const auto painted=nexus_badge::Label(style).empty()
+                ? nexus_badge::Overlay(image.data.data(),image.data.size(),dimension)
+                : nexus_badge::PaintDirectPlay(image.data.data(),image.data.size(),dimension,style);
+            R_UNLESS(painted,Invalid);
             auto jpeg=ImageConvertToJpg(image.data,dimension,dimension);
             R_UNLESS(jpeg.data.size()<=nexus_badge::MaxJpeg && nexus_badge::Jpeg(jpeg.data.data(),jpeg.data.size(),dimension),Invalid);
             h.jpeg_size=jpeg.data.size();sha256CalculateHash(h.jpeg_hash,jpeg.data.data(),jpeg.data.size());
@@ -165,5 +184,9 @@ Result UpdateHomeBadge(const Game& game){
     }
     if(changed)RefreshHome(game.id);
     return first_error;
+}
+Result UpdateHomeBadge(const Game& game){
+    int state{};
+    return UpdateHomeBadge(game,state);
 }
 }

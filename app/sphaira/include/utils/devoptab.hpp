@@ -37,6 +37,7 @@ void UmountNeworkDevice(const fs::FsPath& mount);
 
 void DisplayDevoptabSideBar();
 // Saved SMB/NFS locations, read-only browsing and verified copies to Nexus USB.
+void DisplayDirectPlaySources();
 void DisplayNetworkLocations();
 void DisplayNetworkInstallLocations(const std::string& protocol);
 // Add current saved SMB/NFS locations as direct Install Games shortcuts.

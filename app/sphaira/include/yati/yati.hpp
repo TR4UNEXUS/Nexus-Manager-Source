@@ -87,6 +87,7 @@ struct ConfigOverride {
     // tickets or routing are published. Never create missing game content.
     bool reuse_existing_usb_only{};
     // A pinned, local, read-only USB package. Enabling this mode never extracts an NCA.
+    bool network_sd_links{};
     std::string linked_usb_package;
     u64 linked_usb_package_size{};
     bool quick_link{}; // User chose bounded checks for raw game-folder packages.

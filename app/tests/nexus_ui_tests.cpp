@@ -71,19 +71,19 @@ std::ostringstream Base(const std::string& background){
     return s;
 }
 int main(int argc,char** argv){
-    static_assert(HomeCount==6 && PageSize==6);
-    for(auto icon:{MenuIcon::Installed,MenuIcon::Sd,MenuIcon::Usb,MenuIcon::Cleanup,MenuIcon::Homebrew,MenuIcon::Mods,MenuIcon::Folder,MenuIcon::HomeLibrary,MenuIcon::HomeInstall,MenuIcon::FileManager,MenuIcon::More}){SvgPainter p;PaintIcon(p,icon);assert(p.primitives>0);}
+    static_assert(HomeCount==7 && PageSize==6);
+    for(auto icon:{MenuIcon::Installed,MenuIcon::Sd,MenuIcon::Usb,MenuIcon::Cleanup,MenuIcon::Homebrew,MenuIcon::Mods,MenuIcon::Folder,MenuIcon::HomeLibrary,MenuIcon::HomeInstall,MenuIcon::DirectPlay,MenuIcon::FileManager,MenuIcon::More}){SvgPainter p;PaintIcon(p,icon);assert(p.primitives>0);}
     assert(Base64("Man")=="TWFu" && Base64("M")=="TQ==");
     assert(argc>=2);
     std::ifstream input(argc>=3?argv[2]:"assets/romfs/theme/nexus-logo.jpg",std::ios::binary);assert(input.good());
     const std::string bytes{std::istreambuf_iterator<char>(input),{}};assert(bytes.size()>8 && (unsigned char)bytes[0]==0xff && (unsigned char)bytes[1]==0xd8);const auto background=Base64(bytes);
     auto home=Base(background);
     Text(home,54,128,28,"Manage your games");Text(home,54,170,18,"Install, move and organise in one place.");
-    const char* names[]={"Installed games","Install games","File manager","Library &amp; storage","Network drives","More"};
-    const char* descriptions[]={"Move, copy or delete games.\nKeep your saved progress.","Install from SD, USB\nor your network.","Browse and organise files\nacross your drives.","USB space, tickets, ports\nand cleanup.","Browse SMB or NFS shares\non your network.","Saves, apps, game mods\nand helpful tools."};
-    const MenuIcon icons[]={MenuIcon::HomeLibrary,MenuIcon::HomeInstall,MenuIcon::FileManager,MenuIcon::Usb,MenuIcon::MorePc,MenuIcon::More};
-    const char* tints[]={"#72c7ff","#8ba2ff","#86d5e3","#b997ff","#86d5e3","#b997ff"};
-    for(size_t i=0;i<HomeCount;++i){const auto r=HomeCard(i);DrawCard(home,r,i==0);Icon(home,icons[i],r.x+22,r.y+20,42,tints[i]);if(!i)home<<"<rect x=\'"<<r.x+80<<"\' y=\'"<<r.y+64<<"\' width=\'34\' height=\'3\' rx=\'1.5\' fill=\'#72c7ff\'/>";Text(home,r.x+80,r.y+28,24,names[i]);Body(home,{r.x+22,r.y+86,r.w-44,64},18,descriptions[i]);}
+    const char* names[]={"Installed games","Install games","Direct Play","File manager","Library &amp; storage","Network drives","More"};
+    const char* descriptions[]={"Move, copy or delete games.\nKeep your saved progress.","Install game packages.","Link a game folder\nto HOME.","Browse and organise files\nacross your drives.","USB space, tickets, ports\nand cleanup.","Browse SMB or NFS shares\non your network.","Saves, apps, game mods\nand helpful tools."};
+    const MenuIcon icons[]={MenuIcon::HomeLibrary,MenuIcon::HomeInstall,MenuIcon::DirectPlay,MenuIcon::FileManager,MenuIcon::Usb,MenuIcon::MorePc,MenuIcon::More};
+    const char* tints[]={"#72c7ff","#8ba2ff","#7dded8","#86d5e3","#b997ff","#86d5e3","#b997ff"};
+    for(size_t i=0;i<HomeCount;++i){const auto r=HomeCard(i);DrawCard(home,r,i==0);Icon(home,icons[i],r.x+22,r.y+20,42,tints[i]);if(!i)home<<"<rect x=\'"<<r.x+80<<"\' y=\'"<<r.y+64<<"\' width=\'34\' height=\'3\' rx=\'1.5\' fill=\'#72c7ff\'/>";Text(home,r.x+70,r.y+28,22,names[i]);Body(home,{r.x+22,r.y+86,r.w-44,64},18,descriptions[i]);}
 
     Text(home,50,673,15,"Home");Footer(home,{{"A","Open",48},{"+","Exit",34},{"&#8722;","Language",86}});home<<"</g></svg>";
     auto library=Base(background);DrawCard(library,{42,106,1196,533});Text(library,54,116,28,"Installed games");

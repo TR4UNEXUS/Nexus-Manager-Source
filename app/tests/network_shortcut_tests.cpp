@@ -59,12 +59,12 @@ int main(){
     for(unsigned i=0;i<100;++i){auto c=smb;c.name="NAS "+std::to_string(i);state::locations.push_back(c);}Sidebar bounded("Install games");AddNetworkInstallShortcuts(bounded);assert(bounded.entries.size()==64);
     // Saving/reopening a form remembers the typed password in this process;
     // editing an endpoint before saving does not copy that password to it.
-    Fresh();ConnectionForm form(smb,true);Edit(form,"Password","form password");form.Press("Save location");assert(state::saves==1&&session_passwords.Find(smb,password)&&password=="form password");
-    ConnectionForm reopened(smb,true);assert(Value(reopened,"Password")=="Entered");
+    Fresh();ConnectionForm form(smb,Purpose::Install);Edit(form,"Password","form password");form.Press("Save location");assert(state::saves==1&&session_passwords.Find(smb,password)&&password=="form password");
+    ConnectionForm reopened(smb,Purpose::Install);assert(Value(reopened,"Password")=="Entered");
     Edit(reopened,"Server","192.168.1.30");reopened.Press("Save location");auto changed=smb;changed.host="192.168.1.30";assert(!session_passwords.Find(changed,password));
     state::keyboard_text="changed server password";reopened.Press("Browse SMB");assert(state::keyboard_initial.empty());App::Run();assert(state::connected_password=="changed server password"&&session_passwords.Find(changed,password)&&password=="changed server password");
     Edit(reopened,"Password","");reopened.Press("Save location");assert(session_passwords.Find(changed,password)&&password.empty());
-    ConnectionForm guest_form(guest,true);Edit(guest_form,"Password","entered guest password");guest_form.Press("Save location");guest_form.Press("Browse SMB");App::Run();assert(state::connected_password=="entered guest password");
+    ConnectionForm guest_form(guest,Purpose::Install);Edit(guest_form,"Password","entered guest password");guest_form.Press("Save location");guest_form.Press("Browse SMB");App::Run();assert(state::connected_password=="entered guest password");
     session_passwords.Clear();assert(!session_passwords.Find(changed,password));
     std::cout<<"Saved network shortcuts: direct SMB/NFS, restart credentials, labelled prompt, transient retry/edit, remember opt-out, endpoint binding, bounded rows, cancel and full-memory guards passed\n";
 }

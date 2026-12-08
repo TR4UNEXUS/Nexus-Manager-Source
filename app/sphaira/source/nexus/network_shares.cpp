@@ -51,30 +51,41 @@ Result ListNetworkShares(ui::ProgressBox* p,const nexus::network::Connection& co
 #endif
     }else{
 #ifdef ENABLE_DEVOPTAB_SMB2
-        auto* smb=smb2_init_context();R_UNLESS(smb,nexus::Unavailable);
-        smb2_set_security_mode(smb,SMB2_NEGOTIATE_SIGNING_ENABLED);smb2_set_timeout(smb,5);
-        smb2_set_user(smb,connection.user.c_str());smb2_set_password(smb,password.c_str());smb2_set_domain(smb,connection.domain.c_str());
-        struct Reply {bool done{};int status{};srvsvc_NetrShareEnum_rep* data{};} reply;
-        ON_SCOPE_EXIT(smb2_destroy_context(smb));
-        const auto wait=[&]()->Result{
-            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(12);
-            while(!reply.done){R_TRY(p->ShouldExitResult());R_UNLESS(std::chrono::steady_clock::now()<deadline,nexus::Unavailable);
-                pollfd fd{smb2_get_fd(smb),static_cast<short>(smb2_which_events(smb)),0};
-                const auto rc=poll(&fd,1,50);if(rc<0){if(errno==EINTR)continue;return nexus::Unavailable;}
-                R_UNLESS(smb2_service(smb,fd.revents)>=0,nexus::Unavailable);
-            }
-            return reply.status? nexus::Unavailable:0;
+        auto enumerate=[&](const char* user,const char* secret)->Result{
+            auto* smb=smb2_init_context();R_UNLESS(smb,nexus::Unavailable);
+            smb2_set_security_mode(smb,SMB2_NEGOTIATE_SIGNING_ENABLED);smb2_set_timeout(smb,5);
+            smb2_set_domain(smb,connection.domain.c_str());smb2_set_user(smb,user);smb2_set_password(smb,secret);
+            struct Reply {bool done{};int status{};srvsvc_NetrShareEnum_rep* data{};} reply;
+            ON_SCOPE_EXIT(smb2_destroy_context(smb));
+            const auto wait=[&]()->Result{
+                const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(12);
+                while(!reply.done){R_TRY(p->ShouldExitResult());R_UNLESS(std::chrono::steady_clock::now()<deadline,nexus::Unavailable);
+                    pollfd fd{smb2_get_fd(smb),static_cast<short>(smb2_which_events(smb)),0};
+                    const auto rc=poll(&fd,1,50);if(rc<0){if(errno==EINTR)continue;return nexus::Unavailable;}
+                    R_UNLESS(smb2_service(smb,fd.revents)>=0,nexus::Unavailable);
+                }
+                return reply.status? nexus::Unavailable:0;
+            };
+            R_UNLESS(smb2_connect_share_async(smb,connection.host.c_str(),"IPC$",nullptr,
+                [](smb2_context*,int status,void*,void* data){auto& r=*static_cast<Reply*>(data);r.status=status;r.done=true;},&reply)==0,nexus::Unavailable);
+            R_TRY(wait());reply={};
+            R_UNLESS(smb2_share_enum_async(smb,SHARE_INFO_1,[](smb2_context*,int status,void* data,void* user){auto& r=*static_cast<Reply*>(user);r.status=status;r.data=status?nullptr:static_cast<srvsvc_NetrShareEnum_rep*>(data);r.done=true;},&reply)==0,nexus::Unavailable);
+            const auto rc=wait();ON_SCOPE_EXIT(if(reply.data)smb2_free_data(smb,reply.data));R_TRY(rc);
+            R_UNLESS(reply.data&&reply.data->status==0&&reply.data->ses.Level==1,nexus::Unavailable);
+            const auto& list=reply.data->ses.ShareInfo.Level1;
+            R_UNLESS(list.EntriesRead<=1024&&(!list.EntriesRead||(list.Buffer&&list.Buffer->max_count>=list.EntriesRead&&list.Buffer->share_info_1)),nexus::Invalid);
+            for(u32 i=0;i<list.EntriesRead;++i){const auto& share=list.Buffer->share_info_1[i];if((share.type&3)!=SHARE_TYPE_DISKTREE||!share.netname.utf8)continue;
+                auto c=probe;c.share=share.netname.utf8;if(nexus::network::Valid(c))shares.push_back(c.share);}
+            return 0;
         };
-        R_UNLESS(smb2_connect_share_async(smb,connection.host.c_str(),"IPC$",connection.user.c_str(),
-            [](smb2_context*,int status,void*,void* data){auto& r=*static_cast<Reply*>(data);r.status=status;r.done=true;},&reply)==0,nexus::Unavailable);
-        R_TRY(wait());reply={};
-        R_UNLESS(smb2_share_enum_async(smb,SHARE_INFO_1,[](smb2_context*,int status,void* data,void* user){auto& r=*static_cast<Reply*>(user);r.status=status;r.data=status?nullptr:static_cast<srvsvc_NetrShareEnum_rep*>(data);r.done=true;},&reply)==0,nexus::Unavailable);
-        const auto rc=wait();ON_SCOPE_EXIT(if(reply.data)smb2_free_data(smb,reply.data));R_TRY(rc);
-        R_UNLESS(reply.data&&reply.data->status==0&&reply.data->ses.Level==1,nexus::Unavailable);
-        const auto& list=reply.data->ses.ShareInfo.Level1;
-        R_UNLESS(list.EntriesRead<=1024&&(!list.EntriesRead||(list.Buffer&&list.Buffer->max_count>=list.EntriesRead&&list.Buffer->share_info_1)),nexus::Invalid);
-        for(u32 i=0;i<list.EntriesRead;++i){const auto& share=list.Buffer->share_info_1[i];if((share.type&3)!=SHARE_TYPE_DISKTREE||!share.netname.utf8)continue;
-            auto c=probe;c.share=share.netname.utf8;if(nexus::network::Valid(c))shares.push_back(c.share);}
+        const bool guest=connection.user.empty() && password.empty();
+        auto result=enumerate(connection.user.c_str(),guest?nullptr:password.c_str());
+        if(R_FAILED(result) && guest){
+            R_TRY(p->ShouldExitResult());
+            shares.clear();
+            result=enumerate("Guest","");
+        }
+        R_TRY(result);
 #else
         return nexus::Unavailable;
 #endif

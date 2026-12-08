@@ -94,6 +94,10 @@ Provider Detect(Result &rc) {
         ? tipcDispatchInOut(smGetServiceSessionTipc(), 65100, name, present)
         : serviceDispatchInOut(smGetServiceSession(), 65100, name, present);
     startup::Event("usb-service-detect", "end", rc, present);
+    // A missing ams:usb service means no USB provider is active. Treat that
+    // as an absent provider so native SD operations remain available without
+    // requiring an attached USB drive. Other SM errors remain fatal/unknown.
+    if(rc==Unavailable)return Provider::Absent;
     return R_FAILED(rc) ? Provider::Unknown : present ? Provider::Present : Provider::Absent;
 }
 void Client::Close() { if(serviceIsActive(&service)) serviceClose(&service); service = {}; transfer_size=TransferSize; }
@@ -273,6 +277,16 @@ Result Client::CreateDirectory(u64 generation,const std::string& path) {
     return serviceDispatchIn(&service,15,generation,
         .buffer_attrs={SfBufferAttr_HipcMapAlias|SfBufferAttr_In},
         .buffers={{path.c_str(),path.size()+1}});
+}
+Result Client::RegisteredPackagePath(u64 generation,const std::string& registered,std::string& package) {
+    package.clear();
+    R_UNLESS(generation && VolumePathValid(registered) && serviceIsActive(&service),Invalid);
+    char path[256]{};
+    R_TRY(serviceDispatchIn(&service,93,generation,
+        .buffer_attrs={SfBufferAttr_HipcMapAlias|SfBufferAttr_Out,SfBufferAttr_HipcMapAlias|SfBufferAttr_In},
+        .buffers={{path,sizeof(path)},{registered.c_str(),registered.size()+1}}));
+    const auto len=strnlen(path,sizeof(path));R_UNLESS(len<sizeof(path),Invalid);
+    package.assign(path,len);return 0;
 }
 Result Client::PreviewPackage(u64 generation,const package_reference::Descriptor& descriptor,u64 offset,void* data,size_t size) {
     R_UNLESS(serviceIsActive(&service) && generation && data && size && size<=1024*1024 && size<=UINT64_MAX-offset,Invalid);

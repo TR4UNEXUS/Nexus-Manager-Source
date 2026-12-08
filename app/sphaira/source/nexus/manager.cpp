@@ -636,7 +636,7 @@ Result LinkUsbPackages(ui::ProgressBox* progress,u64 generation,const std::vecto
     if(R_SUCCEEDED(rc)) {
         detail="Game parts linked: "_nx+std::to_string(outcome.installed_records)+". "_nx+
             "Already linked, installed on other storage, or superseded: "_nx+std::to_string(outcome.skipped_records)+
-            ". Keep the linked files at their current USB paths. You can add another update or DLC later."_nx;
+            ". Keep the linked files at their current paths. You can add another update or DLC later."_nx;
         if(used_converted)detail+="\n"+std::string("The converted game stays in the game folder. Keep any originals used by older links."_nx);
     } else {
         detail=diagnostic.text;
@@ -867,7 +867,7 @@ static Result ScanGameDetails(ui::ProgressBox* p,std::vector<Game>& games,u64 on
             // change game content. Other installers are picked up by this scan.
             R_TRY(p->ShouldExitResult());
             if(update_badges){
-            const auto badge_rc=UpdateHomeBadge(g);
+            const auto badge_rc=UpdateHomeBadge(g,g.badge_state);
             g.icon_pending=R_FAILED(badge_rc);
             if(g.badge_state>=0 && R_SUCCEEDED(badge_rc)) {
                 const auto done=FinishHomeRefresh(g.id);if(R_FAILED(done)){g.icon_pending=true;nexus::Log("P3-badge-completion",done,g.id);}
@@ -1406,18 +1406,19 @@ Result MetadataStage::Open(const std::string& common,fs::FsPath& native) {
     },native);
 }
 Result MetadataStage::OpenRange(u64 size,const std::function<Result(u64,void*,size_t)>& read,fs::FsPath& native) {
+    const auto trace=[](const char* stage,Result rc,u64 value=0){if(R_FAILED(rc))nexus::Log(stage,rc,value);return rc;};
     R_UNLESS(!owned && size>=0xC00 && size<=64*1024*1024,Invalid);
-    R_TRY(ncmOpenContentStorage(&cs,NcmStorageId_BuiltInUser));
-    R_TRY(ncmContentStorageGeneratePlaceHolderId(&cs,&id));
+    R_TRY(trace("meta-stage-open-content-storage",ncmOpenContentStorage(&cs,NcmStorageId_BuiltInUser),size));
+    R_TRY(trace("meta-stage-generate-placeholder",ncmContentStorageGeneratePlaceHolderId(&cs,&id),size));
     NcmContentId cid{};memcpy(&cid,&id,sizeof(cid));
-    R_TRY(ncmContentStorageCreatePlaceHolder(&cs,&cid,&id,size));owned=true;
+    R_TRY(trace("meta-stage-create-placeholder",ncmContentStorageCreatePlaceHolder(&cs,&cid,&id,size),size));owned=true;
     std::vector<u8> buffer(1024*1024);
     for(u64 off=0;off<size;) {
         const auto count=std::min<u64>(buffer.size(),size-off);
-        R_TRY(read(off,buffer.data(),count));
-        R_TRY(ncmContentStorageWritePlaceHolder(&cs,&id,off,buffer.data(),count));off+=count;
+        R_TRY(trace("meta-stage-read-source",read(off,buffer.data(),count),off));
+        R_TRY(trace("meta-stage-write-placeholder",ncmContentStorageWritePlaceHolder(&cs,&id,off,buffer.data(),count),off));off+=count;
     }
-    R_TRY(ncmContentStorageFlushPlaceHolder(&cs));
-    return ncmContentStorageGetPlaceHolderPath(&cs,native,sizeof(native),&id);
+    R_TRY(trace("meta-stage-flush-placeholder",ncmContentStorageFlushPlaceHolder(&cs),size));
+    return trace("meta-stage-get-placeholder-path",ncmContentStorageGetPlaceHolderPath(&cs,native,sizeof(native),&id),size);
 }
 }

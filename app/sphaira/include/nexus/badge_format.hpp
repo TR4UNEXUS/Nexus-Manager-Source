@@ -23,7 +23,7 @@ inline bool Valid(const Header& h,std::uint64_t id,std::size_t file_size) {
     return std::memcmp(h.magic,"NXUBDG1",8)==0 && h.version==1 && h.header_size==sizeof(Header) &&
         Title(id) && h.title==id && h.original_size>=4 && h.original_size<=MaxJpeg &&
         h.jpeg_size>=4 && h.jpeg_size<=MaxJpeg && file_size==sizeof(Header)+h.jpeg_size &&
-        (h.dimension==256 || h.dimension==174) && h.flags>=1 && h.flags<=3;
+        (h.dimension==256 || h.dimension==174) && h.flags>=1 && h.flags<=9;
 }
 // Strict baseline JPEG header: bounded segment traversal, dimensions before SOS.
 // Full pixel decoding is performed by the app, never on HOME's IPC thread.
