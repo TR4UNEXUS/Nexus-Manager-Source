@@ -15,6 +15,7 @@ def extract(path, name):
     return source[start:end]
 
 fixture = (root / 'tests/network_read_backend_fixture.cpp').read_text()
+fixture = fixture.replace('// SMB_TEARDOWN_PRODUCTION', extract('sphaira/source/utils/devoptab_smb2.cpp', 'Device::~Device()'))
 fixture = fixture.replace('// SMB_READ_PRODUCTION', extract('sphaira/source/utils/devoptab_smb2.cpp', 'ssize_t Device::devoptab_read('))
 fixture = fixture.replace('// NFS_READ_PRODUCTION', extract('sphaira/source/utils/devoptab_nfs.cpp', 'ssize_t Device::devoptab_read('))
 fixture = fixture.replace('// NFS_MOUNT_PRODUCTION', extract('sphaira/source/utils/devoptab_nfs.cpp', 'bool Device::Mount('))

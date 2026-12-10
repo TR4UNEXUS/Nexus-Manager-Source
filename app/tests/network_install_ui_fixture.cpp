@@ -16,6 +16,8 @@ namespace sphaira::nexusapp { inline void DisplaySharedUsbLibrary(){} }
 #include <type_traits>
 #include <vector>
 #include "nexus/network_location_core.hpp"
+#include "nexus/direct_play_library.hpp"
+#include "nexus/direct_play_picker.hpp"
 #include "nexus/package.hpp"
 #include "nexus/network_browser_model.hpp"
 #include "nexus/network_session_passwords.hpp"
@@ -29,7 +31,7 @@ constexpr Result Result_TransferCancelled=Cancelled;
 #define R_UNLESS(expression,result) do {if(!(expression))return (result);} while(false)
 #define MAKERESULT(module,description) (Result(10000+(module)+(description)))
 namespace nexus {
-constexpr Result Invalid=10,Unavailable=11;enum class Target{Sd,Usb,Internal};
+constexpr Result Invalid=10,Unavailable=11;
 struct Space{u64 free{},total{};};struct Status{u64 generation{};bool available{};bool Available()const{return available;}};
 namespace safety{enum class Operation{ReadOnly,MayWrite};}
 namespace install{struct Diagnostic{std::string text,completion;};}
@@ -186,13 +188,13 @@ void DiscoverNetwork(Purpose,const std::string&){++state::discovery;}
 class CopyIO {
     SessionPtr session;ProgressBox* progress;
 public:
-    CopyIO(SessionPtr session,ProgressBox* progress):session(std::move(session)),progress(progress){state::session=this->session;}
+    CopyIO(SessionPtr session,ProgressBox* progress,u64=0):session(std::move(session)),progress(progress){state::session=this->session;}
     Result Stat(bool usb,const std::string& path,Entry& entry,bool& exists){assert(!usb);R_TRY(progress->ShouldExitResult());R_TRY(state::source_error);auto found=state::files.find(path);exists=found!=state::files.end();if(exists)entry=found->second;return 0;}
     Result List(bool usb,const std::string& path,std::vector<std::string>& names){assert(!usb);R_TRY(progress->ShouldExitResult());R_TRY(state::source_error);for(const auto& [name,item]:state::files)if(Parent(name)==path)names.push_back(Leaf(name));return 0;}
 };
 void Browse(SessionPtr,const std::string&,BrowserState state={});
 void Locations(const std::string&,Purpose);
-void BrowseGameFolders(SessionPtr,const std::string&,BrowserState){assert(false);}
+void ScanDirectFolder(SessionPtr,const std::string&){assert(false);}
 void Destination(SessionPtr,const std::string&,const std::string&,size_t=0){++state::copies;}
 // FUNCTIONS_PRODUCTION
 }
@@ -229,6 +231,18 @@ void Pick(){App::Select("game.nsp");assert(App::sidebar->title=="Picked file"&&A
 void Preflight(const std::string& destination){Pick();App::Select(destination);assert(App::progress&&App::progress->operation==nexus::safety::Operation::ReadOnly);App::Run();}
 // QUEUE_UI_CASES
 int main(){
+    for(auto purpose:{Purpose::Browse,Purpose::DirectPlay}){
+        Reset();
+        Connection saved=state::connections.front();saved.share="Games/folder";
+        state::files.emplace("/folder/disc",nexus::files::Entry{"/folder/disc",0,true,{}});
+        Connect(saved,"test-session-only",purpose);App::Run();App::Run();
+        assert(App::Has("disc") && !App::browser->back);
+        const auto location=App::browser->location;
+        App::Select("disc");App::Run();assert(App::browser->back);
+        state::source_error=Fault;
+        assert(App::browser->RestoreParent() && !App::progress);
+        assert(App::browser->location==location && !App::browser->back && App::Has("disc"));
+    }
     // Home SMB/NFS is a general browser; packages still install directly,
     // while unrelated files remain available for normal file browsing.
     Reset();Connect(state::connections.front(),"test-session-only",Purpose::Browse);App::Run();App::Run();

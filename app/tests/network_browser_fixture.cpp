@@ -20,7 +20,7 @@ void nvgMoveTo(NVGcontext*,float,float){}void nvgLineTo(NVGcontext*,float,float)
 void nvgRoundedRect(NVGcontext*,float,float,float,float,float){}void nvgCircle(NVGcontext*,float,float,float){}
 void nvgTranslate(NVGcontext*,float,float){}void nvgScale(NVGcontext*,float,float){}void nvgStrokeColor(NVGcontext*,NVGcolor){}
 void nvgStrokeWidth(NVGcontext*,float){}void nvgLineCap(NVGcontext*,int){}void nvgLineJoin(NVGcontext*,int){}void nvgScissor(NVGcontext*,float,float,float,float){}
-enum class Button{START,A,B,X,Y,R,LEFT,RIGHT,UP,DOWN};
+enum class Button{START,SELECT,A,B,X,Y,R,LEFT,RIGHT,UP,DOWN};
 struct Action{std::string hint;std::function<void()> callback;Action(std::function<void()> cb):callback(std::move(cb)){}Action(std::string h,std::function<void()> cb):hint(std::move(h)),callback(std::move(cb)){}};
 struct Controller{std::optional<Button> press;};struct TouchInfo{bool is_clicked{};float x{},y{};bool in_range(Vec4 r)const{return x>=r.x&&x<=r.x+r.w&&y>=r.y&&y<=r.y+r.h;}};
 namespace drawn{struct Text{float x,y,width,size;NVGcolor color;std::string value;};std::vector<Vec4> cards;std::vector<Text> texts;unsigned chrome{};void Reset(){cards.clear();texts.clear();chrome=0;}}
@@ -64,6 +64,28 @@ int main(){
     state->Replace("Browse NFS","NAS:/empty",{},"Choose another folder","This folder is empty");Press(browser,Button::DOWN);Press(browser,Button::RIGHT);Press(browser,Button::A);assert(state->selected==0&&clicked==2);
     drawn::Reset();browser.Draw(&vg,&theme);assert(std::any_of(drawn::texts.begin(),drawn::texts.end(),[](const auto& text){return text.value=="This folder is empty";}));
     Press(browser,Button::B);assert(browser.ShouldPop());
+    // The saved start is inside a share. Returning through visited folders
+    // must still work when every server-side listing would now fail.
+    auto nested=std::make_shared<Model>();Browser nested_view(nested);
+    const std::string start="NAS:/restricted/games";
+    auto unexpected=[] {assert(false && "Back requested an offline parent");};
+    nested->Replace("SMB",start,Rows(3,clicked),"","");nested->selected=2;
+    nested->Replace("SMB",start+"/set",Rows(2,clicked),"","",unexpected,{},start);
+    nested->selected=1;
+    nested->Replace("SMB",start+"/set/disc",{},"","",unexpected,{},start+"/set");
+    nested->Replace("SMB",start+"/set/disc",{},"","",unexpected,{},start+"/set");
+    Press(nested_view,Button::B);assert(nested->location==start+"/set"&&nested->selected==1);
+    Press(nested_view,Button::B);assert(nested->location==start&&nested->selected==2);
+    Press(nested_view,Button::B);assert(nested_view.ShouldPop());
+    Browser close_view(nested);
+    nested->Replace("SMB",start+"/set",{},"","",unexpected,{},start);
+    Press(close_view,Button::SELECT);assert(close_view.ShouldPop());
+    auto large=std::make_shared<Model>();
+    large->Replace("NFS","/",Rows(1025,clicked),"","");
+    large->Replace("NFS","/set",{},"","",[&]{++back;},{},"/");
+    Browser large_view(large);
+    Press(large_view,Button::B);assert(back==2);
+    Press(large_view,Button::SELECT);assert(large_view.ShouldPop());
     for(unsigned i=0;i<200;++i)state->Replace("Browse NFS","NAS:/"+std::to_string(i),{},"","Empty");assert(state->history.size()<=64);
     // Queue selections persist across folders and retain the exact reviewed
     // size until the user explicitly unmarks and selects a changed file.

@@ -22,7 +22,7 @@ methods = [extract(name) for name in ('void Message(', 'void PrepareInstall(', '
            'void PickPackage(')]
 methods += [extract('struct NetworkQueueRecord') + ';', 'using NetworkQueueReport=std::vector<NetworkQueueRecord>;']
 methods += [extract(name) for name in ('Result CheckInstallQueue(', 'Result RunInstallQueue(', 'std::string InstallQueueSummary(',
-           'void PrepareInstallQueue(', 'void ChooseQueueDestination(', 'void Browse(SessionPtr session', 'Result SaveConnectedLocation(', 'Result MountLocation(', 'void Connect(', 'bool PromptNetworkPassword(', 'void OpenSavedInstall(')]
+             'void PrepareInstallQueue(', 'void ChooseQueueDestination(', 'void BrowseGameFolders(SessionPtr session', 'void Browse(SessionPtr session', 'Result SaveConnectedLocation(', 'Result MountLocation(', 'void Connect(', 'bool PromptNetworkPassword(', 'void OpenSavedInstall(')]
 form = source[source.index('class ConnectionForm final'):source.index('void BrowseServerShares(Connection c,')]
 methods += [form, extract('class NetworkLocationsSidebar final') + ';', extract('void Locations(const std::string& protocol')]
 fixture = fixture.replace('// FUNCTIONS_PRODUCTION', '\n'.join(methods))

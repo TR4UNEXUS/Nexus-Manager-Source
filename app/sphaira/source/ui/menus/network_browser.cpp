@@ -30,7 +30,13 @@ Browser::Browser(std::shared_ptr<nexus::network::browser::Model> state):MenuBase
 }
 void Browser::SetupActions(){
     SetAction(Button::A,Action{model->rows.empty()?"Select"_nx:model->rows[model->selected].kind==nexus::network::browser::Kind::Folder?"Open folder"_nx:"Select"_nx,[this]{model->Activate();}});
-    SetAction(Button::B,Action{model->back?"Parent folder"_nx:"Back"_nx,[this]{auto back=model->back;if(back)back();else SetPop();}});
+    SetAction(Button::B,Action{model->back?"Parent folder"_nx:"Back"_nx,[this]{
+        if(model->RestoreParent())return;
+        auto back=model->back;
+        if(back)back();else SetPop();
+    }});
+    if(model->back)SetAction(Button::SELECT,Action{"Close"_nx,[this]{SetPop();}});
+    else RemoveAction(Button::SELECT);
     if(model->install_selected){
         if(model->selected<model->rows.size()&&!model->rows[model->selected].selection_path.empty())
             SetAction(Button::Y,Action{model->IsMarked(model->rows[model->selected])?"Unmark"_nx:model->marked.size()>=nexus::network::browser::MaxSelection?"64 file limit"_nx:"Mark file"_nx,[this]{model->Toggle();}});

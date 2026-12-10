@@ -9,6 +9,8 @@
 #include "nexus/network_socket_config.hpp"
 using Result=unsigned;
 using u32=unsigned;
+using u64=std::uint64_t;
+struct Connection {}; // Session teardown does not inspect the saved location.
 constexpr unsigned Module_Libnx=345,Module_Kernel=1,LibnxError_OutOfMemory=12,KernelError_OutOfMemory=104;
 constexpr unsigned LibnxError_AlreadyInitialized=10,LibnxError_TooManyDevOpTabs=11,BsdServiceType_User=1;
 #define MAKERESULT(module,error) ((module)|((error)<<9))

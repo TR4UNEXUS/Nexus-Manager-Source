@@ -34,7 +34,11 @@ struct File{void* fd{};};
 size_t smb2_get_max_read_size(ReadState* state){return state->maximum;}
 int smb2_read(ReadState* state,void*,u8* buffer,size_t count){return state->Read(buffer,count);}
 const char* smb2_get_error(ReadState*){return "mock network error";}
-struct Device{ReadState* smb2;ssize_t devoptab_read(void*,char*,size_t);};
+int disconnects{},destroyed{};
+void smb2_disconnect_share(ReadState*){++disconnects;}
+void smb2_destroy_context(ReadState*){++destroyed;}
+struct Device{ReadState* smb2;bool mounted{};struct {bool read_only{};} config{};ssize_t devoptab_read(void*,char*,size_t);~Device();};
+// SMB_TEARDOWN_PRODUCTION
 // SMB_READ_PRODUCTION
 }
 namespace nfs {
@@ -115,6 +119,12 @@ template<class Device,class File>void VerifyNegotiatedRead(){
     assert(state.call==2&&state.offset==MiB);for(size_t i=0;i<MiB;++i)assert(data[i]=='a'+i%26);
 }
 int main(){
+    for(bool read_only:{true,false}){
+        smb::disconnects=smb::destroyed=0;
+        ReadState ctx;
+        {smb::Device mount{&ctx};mount.mounted=true;mount.config.read_only=read_only;}
+        assert(smb::destroyed==1 && smb::disconnects==(read_only?0:1));
+    }
     VerifyRead<smb::Device,smb::File>();VerifyRead<nfs::Device,nfs::File>();
     VerifyNegotiatedRead<smb::Device,smb::File>();VerifyNegotiatedRead<nfs::Device,nfs::File>();
     bridge::Backend backend;bridge::Device device{&backend};bridge::File handle{&device};bridge::_reent error;

@@ -888,7 +888,7 @@ static bool ShowManagerChanges(bool automatic){
         if(std::string_view(seen)==nexus::updates::Version)return false;
     }
     const auto text=std::string("What’s new in Nexus Manager "_nx)+nexus::updates::Version+"\n\n"+
-        "Direct Play covers now have a play symbol. USB means the game plays from your USB drive. For SMB and NFS games, SD or USB shows where the HOME link is stored. Choose Refresh HOME game icons in Help & recovery to update older links."_nx;
+        "In Direct Play and Network drives, press B to go back. At the folder you saved, B returns to the menu. Press Minus to close the browser from a deeper folder."_nx;
     PushIdleNotice(text,"Close"_nx,[](auto){ini_puts("updates","seen",nexus::updates::Version,settings);});
     return true;
 }

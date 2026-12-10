@@ -79,7 +79,9 @@ void fill_stat(struct stat* st, const smb2_stat_64* smb2_st) {
 
 Device::~Device() {
     if (this->smb2) {
-        if (this->mounted) {
+        // Read-only browsers can close their transport locally. Waiting for a
+        // tree-disconnect reply here would block the UI if the NAS went away.
+        if (this->mounted && !this->config.read_only) {
             smb2_disconnect_share(this->smb2);
         }
 

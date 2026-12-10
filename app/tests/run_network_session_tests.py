@@ -11,7 +11,7 @@ root = Path(__file__).resolve().parents[1]
 network = (root / 'sphaira/source/nexus/network_locations.cpp').read_text()
 libnx = (root.parent / 'dependencies/libnx-source/nx/source/runtime/devices/socket.c').read_text()
 bsd = (root.parent / 'dependencies/libnx-source/nx/source/services/bsd.c').read_text()
-session = network[network.index('struct Session {'):network.index('using SessionPtr=')]
+session = network[network.index('enum class Purpose {'):network.index('using SessionPtr=')]
 socket = libnx[libnx.index('Result socketInitialize('):libnx.index('Result socketGetLastResult(')]
 defaults = libnx[libnx.index('static const SocketInitConfig g_defaultSocketInitConfig'):libnx.index('static u32 socketSelectVersion(')]
 pool = bsd[bsd.index('NX_CONSTEXPR size_t _bsdGetTransferMemSizeForConfig('):bsd.index('NX_CONSTEXPR BsdSelectTimeval')].replace('NX_CONSTEXPR ', '')

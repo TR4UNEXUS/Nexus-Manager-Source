@@ -512,11 +512,11 @@ void BrowseGameFolders(SessionPtr session,const std::string& path,BrowserState b
             [session,weak](const auto& child){if(auto state=weak.lock())BrowseGameFolders(session,child,state);},
             [session](const auto& child){ScanDirectFolder(session,child);});
         std::function<void()> back;
-        if(path!="/")back=[session,weak,path]{if(auto state=weak.lock())BrowseGameFolders(session,Parent(path),state);};
+        if(path!=nexus::network::StartFolder(session->connection))back=[session,weak,path]{if(auto state=weak.lock())BrowseGameFolders(session,Parent(path),state);};
         browser->Replace(std::string("Direct Play"_nx)+" / "+session->name,path,std::move(rows),
             "Highlight a folder and press Y to scan it, or open it and choose Scan this folder."_nx,
             "Choose Scan this folder to look for games."_nx,
-            std::move(back),[session,weak,path]{if(auto state=weak.lock())BrowseGameFolders(session,path,state);});
+            std::move(back),[session,weak,path]{if(auto state=weak.lock())BrowseGameFolders(session,path,state);},path=="/" ? std::string{} : Parent(path));
         if(initial)App::Push<ui::menu::network::Browser>(browser);
     },ProgressBoxOption::None,nexus::safety::Operation::ReadOnly);
 }
@@ -540,11 +540,12 @@ void Browse(SessionPtr session,const std::string& path,BrowserState browser){
             if(item.directory){if(auto state=weak.lock())Browse(session,item.path,state);}
             else if(nexus::package::Supported(item.path))PickPackage(session,item);else Destination(session,item.path,"/");
         },!item.directory&&nexus::package::Supported(item.path)?item.path:std::string{},item.size});
-        std::function<void()> back;if(path!="/")back=[=]{if(auto state=weak.lock())Browse(session,Parent(path),state);};
+        std::function<void()> back;if(path!=nexus::network::StartFolder(session->connection))back=[=]{if(auto state=weak.lock())Browse(session,Parent(path),state);};
         std::string help=(session->purpose==Purpose::Install)?"Mark up to 64 NSP, NSZ, XCI or XCZ files across folders, then choose Install selected. A selects one file."_nx:"Select a game package to install, or another file to copy to USB. Mark packages to install together."_nx;
         if(*skipped)help+=" "+std::to_string(*skipped)+" unsupported items hidden."_nx;
         browser->Replace((session->purpose==Purpose::Install)?"Install Games / Browse "_nx+session->protocol:"File manager / "_nx+session->protocol,session->name+":"+path,std::move(rows),help,
-            (session->purpose==Purpose::Install)?"No supported game files in this folder"_nx:"This folder is empty"_nx,std::move(back),[=]{if(auto state=weak.lock())Browse(session,path,state);});
+            (session->purpose==Purpose::Install)?"No supported game files in this folder"_nx:"This folder is empty"_nx,std::move(back),[=]{if(auto state=weak.lock())Browse(session,path,state);},
+            path=="/" ? std::string{} : session->name+":"+Parent(path));
         browser->SetSelectionAction([session,weak](std::vector<SelectedNetworkFile> files){ChooseQueueDestination(session,std::move(files),weak);});
         if(initial)App::Push<ui::menu::network::Browser>(browser);
     },ProgressBoxOption::None,nexus::safety::Operation::ReadOnly);

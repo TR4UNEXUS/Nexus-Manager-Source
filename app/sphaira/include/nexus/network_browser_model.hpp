@@ -2,6 +2,7 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <string>
@@ -15,17 +16,51 @@ struct SelectedFile {std::string path;std::uint64_t size{};};
 struct Row {std::string name,detail;Kind kind{Kind::File};std::function<void()> activate;std::string selection_path{};std::uint64_t selection_size{};std::function<void()> scan_folder{};};
 // UI-thread state only. Folder readers prepare rows in a worker and publish
 // them in ProgressBox's completion callback, never from that worker.
-struct Model {
+struct Page {
     std::string title,location,help,empty;
     std::vector<Row> rows;
     std::function<void()> back,refresh;
+    size_t selected{};
+};
+struct Model : Page {
     std::function<void(std::vector<SelectedFile>)> install_selected;
     std::vector<SelectedFile> marked;
-    size_t selected{},revision{};
+    size_t revision{};
     std::map<std::string,size_t> history;
+private:
+    std::deque<Page> parents;
+    size_t cached_rows{};
+    void RememberSelection(){
+        if(location.empty())return;
+        if(history.size()>=64&&!history.contains(location))history.erase(history.begin());
+        history[location]=selected;
+    }
+    void RememberParent(){
+        constexpr size_t MaxPages=8, MaxRows=1024;
+        while(!parents.empty() && (parents.size()>=MaxPages || cached_rows+rows.size()>MaxRows)){
+            cached_rows-=parents.front().rows.size();
+            parents.pop_front();
+        }
+        if(rows.size()>MaxRows)return;
+        cached_rows+=rows.size();
+        parents.push_back(std::move(static_cast<Page&>(*this)));
+    }
+public:
+    bool RestoreParent(){
+        if(parents.empty())return false;
+        RememberSelection();
+        cached_rows-=parents.back().rows.size();
+        static_cast<Page&>(*this)=std::move(parents.back());
+        parents.pop_back();
+        ++revision;
+        return true;
+    }
     void Replace(std::string next_title,std::string next_location,std::vector<Row> next_rows,
-            std::string next_help,std::string next_empty,std::function<void()> next_back={},std::function<void()> next_refresh={}){
-        if(!location.empty()){if(history.size()>=64&&!history.contains(location))history.erase(history.begin());history[location]=selected;}
+            std::string next_help,std::string next_empty,std::function<void()> next_back={},std::function<void()> next_refresh={},
+            std::string parent_location={}){
+        RememberSelection();
+        if(!parent_location.empty() && parent_location==location)RememberParent();
+        else if(next_location!=location){parents.clear();cached_rows=0;}
         title=std::move(next_title);location=std::move(next_location);rows=std::move(next_rows);
         help=std::move(next_help);empty=std::move(next_empty);back=std::move(next_back);refresh=std::move(next_refresh);
         const auto previous=history.find(location);selected=rows.empty()?0:std::min(previous==history.end()?size_t{}:previous->second,rows.size()-1);++revision;
