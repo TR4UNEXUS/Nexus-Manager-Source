@@ -687,7 +687,7 @@ Result ScanUsbImports(ui::ProgressBox* progress,UsbImportScan& scan,u64 expected
     std::vector<nexus::Entry> directories;const auto list_result=s.usb.List(scan.generation,"/registered",directories);
     if(list_result==MissingUsb){R_TRY(s.Check());scan.complete=true;scan.detail="No registered content folder was found on this USB drive. Nothing was changed."_nx;return 0;}R_TRY(list_result);
     R_UNLESS(directories.size()<=MaxFiles,nexus::Invalid);
-    std::vector<File> files;std::set<Id> seen_files;
+    std::vector<File> files;std::set<Id> seen_files;std::set<std::string> misplaced;
     for(const auto& directory:directories){
         R_TRY(s.Check());const std::string name=directory.name;
         if(!directory.directory||name.size()!=8||!std::all_of(name.begin(),name.end(),[](char c){return core::Hex(c)>=0;}))continue;
@@ -698,7 +698,16 @@ Result ScanUsbImports(ui::ProgressBox* progress,UsbImportScan& scan,u64 expected
             Id id{};if(!core::ContentName(entry.name,id))continue;
             R_UNLESS(files.size()+scan.unresolved_ownership.size()<MaxFiles,nexus::Invalid);File file{};std::memcpy(&file.id,id.data(),id.size());file.path=CanonicalUsbContentPath(file.id);file.size=entry.size;
             u8 hash[32]{};sha256CalculateHash(hash,&file.id,sizeof(file.id));
-            if(hash[0]!=bucket||!seen_files.insert(id).second){++scan.unreadable_ncas;scan.unresolved_ownership.push_back(file.id);continue;}
+            if(hash[0]!=bucket){
+                ++scan.unreadable_ncas;
+                if(!ownership_only){scan.unresolved_ownership.push_back(file.id);continue;}
+                // Inspect misplaced archives at their real path for shared references.
+                // They never authorize deletion and are never a physical delete target.
+                file.path="/registered/"+name+"/"+std::string(entry.name);
+                misplaced.insert(file.path);
+            }else if(!seen_files.insert(id).second){
+                ++scan.unreadable_ncas;scan.unresolved_ownership.push_back(file.id);continue;
+            }
             files.push_back(std::move(file));
         }
     }
@@ -715,7 +724,15 @@ Result ScanUsbImports(ui::ProgressBox* progress,UsbImportScan& scan,u64 expected
     for(size_t i=0;i<files.size();++i){
         const auto& file=files[i];nca::Header header{};bool valid{};R_TRY(s.Header(file,header,valid));
         s.headers[ContentId(file.id)]={header.rights_id,file.size,header.content_type,valid};
-        if(!valid){++scan.unreadable_ncas;scan.unresolved_ownership.push_back(file.id);}
+        if(!valid){
+            ++scan.unreadable_ncas;
+            // A short fragment smaller than even a package descriptor cannot
+            // provide a manifest. A readable non-meta header has no ownership list.
+            const bool payload=header.IsValid() && header.content_type!=nca::ContentType_Meta &&
+                               header.content_type<=nca::ContentType_PublicData;
+            if(ownership_only && (file.size<512 || payload))scan.protected_content.push_back(file.id);
+            else scan.unresolved_ownership.push_back(file.id);
+        }
         else if(header.content_type==nca::ContentType_Meta)metas.push_back(file);
         if(progress)progress->UpdateTransfer(i+1,files.size());
     }
@@ -728,11 +745,38 @@ Result ScanUsbImports(ui::ProgressBox* progress,UsbImportScan& scan,u64 expected
         s.stage="reading and validating USB game metadata"_nx;
         std::vector<u8> raw;R_TRY(ReadCnmt(s,file,header,raw,row.reason));
         if(!row.reason.empty()){scan.unresolved_ownership.push_back(file.id);scan.titles.push_back(std::move(row));continue;}
-        if(raw.size()>=13&&!core::SupportedType(raw[12])){++scan.ignored_meta;scan.unresolved_ownership.push_back(file.id);continue;}
+        if(raw.size()>=13 && !core::SupportedType(raw[12])){
+            ++scan.ignored_meta;
+            std::vector<Id> dependencies;
+            if(ownership_only && core::ReadProtectionList(raw,header.program_id,dependencies)){
+                references+=1+dependencies.size();R_UNLESS(references<=MaxReferences,nexus::Invalid);
+                scan.protected_content.push_back(file.id);
+                for(const auto& dependency:dependencies){
+                    NcmContentId id{};std::memcpy(&id,dependency.data(),sizeof(id));
+                    scan.protected_content.push_back(id);
+                }
+            }else scan.unresolved_ownership.push_back(file.id);
+            continue;
+        }
         PreviewIdentity(row,header,raw,names);
         core::Meta parsed;
-        if(!core::ParseCnmt(raw,parsed,row.reason,ownership_only)||parsed.id!=header.program_id||!MakeRecord(parsed,file,row.record)){
-            scan.unresolved_ownership.push_back(file.id);
+        bool decoded=core::ParseCnmt(raw,parsed,row.reason,ownership_only);
+        if(!decoded && ownership_only){
+            decoded=core::ParseCnmt(raw,parsed,row.reason,true,true);
+            row.verify_ownership_in_database=decoded;
+        }
+        if(!decoded || parsed.id!=header.program_id || misplaced.contains(file.path) || !MakeRecord(parsed,file,row.record)){
+            row.record={};
+            if(ownership_only && decoded){
+                // Valid reference table, but no trustworthy title association.
+                R_UNLESS(references+1+parsed.content.size()<=MaxReferences,nexus::Invalid);
+                references+=1+parsed.content.size();
+                scan.protected_content.push_back(file.id);
+                for(const auto& content:parsed.content){
+                    NcmContentId id{};std::memcpy(&id,content.id.data(),sizeof(id));
+                    scan.protected_content.push_back(id);
+                }
+            }else scan.unresolved_ownership.push_back(file.id);
             if(row.reason.empty())row.reason="This metadata is unsupported, too large for recovery, or contains an inconsistent NCA reference."_nx;
             scan.titles.push_back(std::move(row));continue;
         }

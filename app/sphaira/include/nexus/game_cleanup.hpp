@@ -34,7 +34,7 @@ struct GameRemovalPlan {
     std::shared_ptr<const RemovalState> state;
     std::shared_ptr<const TicketRemovalState> ticket_state;
     CleanupItem item;
-    size_t files{},shared{},records{};
+    size_t files{},shared{},records{},retained{};
     u64 bytes{};
     std::string detail;
 };
@@ -59,7 +59,7 @@ struct CleanupBatchPlan {
     bool complete{},tickets{};
 };
 struct CleanupBatchReport {
-    size_t removed{},skipped{},failed{},files{},tickets_removed{},tickets_used{},tickets_pending{};u64 bytes{};
+    size_t removed{},skipped{},failed{},files{},retained{},tickets_removed{},tickets_used{},tickets_pending{};u64 bytes{};
     bool restart{},complete{};
     std::vector<u64> removed_games;
     std::string detail;

@@ -119,14 +119,17 @@ Result SetLowestLaunchVersion(u64 id) {
 }
 
 Result SetLowestLaunchVersion(u64 id, std::span<const ncm::ContentStorageRecord> records) {
-    R_TRY(avmInitialize());
-    ON_SCOPE_EXIT(avmExit());
-
     u32 new_version = 0;
+    bool found = false;
     for (const auto& record : records) {
+        if (!IsLaunchVersionKey(record.key)) continue;
+        found = true;
         new_version = std::max(new_version, record.key.version);
     }
 
+    if (!found) return 0;
+    R_TRY(avmInitialize());
+    ON_SCOPE_EXIT(avmExit());
     return avmPushLaunchVersion(id, new_version);
 }
 

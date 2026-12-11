@@ -1998,7 +1998,7 @@ Result Yati::ParseTicketsIntoCollection(std::vector<TikCollection>& tickets, con
 
 Result Yati::LinkedInventory(const CnmtCollection& cnmt,u32& latest,bool& skip) {
     const auto app=ApplicationId(cnmt);
-    latest=cnmt.key.type==NcmContentMetaType_Application || cnmt.key.type==NcmContentMetaType_Patch ? cnmt.key.version : 0;
+    latest=ns::IsLaunchVersionKey(cnmt.key) ? cnmt.key.version : 0;
     skip=false;
     std::vector<ncm::ContentStorageRecord> home;R_TRY(ns::GetApplicationRecords(app,home));
     for(const auto& row:home) {
@@ -2016,7 +2016,7 @@ Result Yati::LinkedInventory(const CnmtCollection& cnmt,u32& latest,bool& skip) 
         R_TRY(ncmContentMetaDatabaseList(&db,&again,&written,keys.data(),keys.size(),NcmContentMetaType_Unknown,app,0,UINT64_MAX,NcmContentInstallType_Full));
         R_UNLESS(again==count && written==count,nexus::Invalid);
         for(const auto& key:keys) {
-            if(key.type==NcmContentMetaType_Patch || key.type==NcmContentMetaType_Application)
+            if(ns::IsLaunchVersionKey(key))
                 latest=std::max(latest,key.version);
             if(key.id!=cnmt.key.id || key.type!=cnmt.key.type)continue;
             if(NCM_STORAGE_IDS[store]!=NcmStorageId_SdCard || key.version>cnmt.key.version){skip=true;continue;}
@@ -2033,9 +2033,10 @@ Result Yati::LinkedInventory(const CnmtCollection& cnmt,u32& latest,bool& skip) 
 Result Yati::GetLatestVersion(const CnmtCollection& cnmt, u32& version_out, bool& skip) {
     const auto app_id = ApplicationId(cnmt);
     R_UNLESS(app_id,nexus::Invalid);
-    version_out = cnmt.key.version;
+    version_out = ns::IsLaunchVersionKey(cnmt.key) ? cnmt.key.version : 0;
 
-    for (auto& db : ncm_db) {
+    for (size_t store = 0; store < std::size(ncm_db); ++store) {
+        auto& db = ncm_db[store];
         s32 db_list_total;
         s32 db_list_count;
         std::vector<NcmContentMetaKey> keys(1);
@@ -2061,7 +2062,10 @@ Result Yati::GetLatestVersion(const CnmtCollection& cnmt, u32& version_out, bool
                         log_write("skipping due to it being lower\n");
                         skip = true;
                     }
-                } else {
+                }
+                if (ns::IsLaunchVersionKey(key) &&
+                    !(config.allow_downgrade && NCM_STORAGE_IDS[store] == storage_id &&
+                      cnmt.key.type == NcmContentMetaType_Patch && key.id == cnmt.key.id)) {
                     version_out = std::max(version_out, key.version);
                 }
             }
@@ -2411,8 +2415,7 @@ Result Yati::RegisterMetaAndPushRecord(const CnmtCollection& cnmt, u32 latest_ve
     // USB import's transaction owner commits the complete application family
     // before applying non-rollbackable launch-version/HOME-cache changes.
     if(defer_postcommit)return 0;
-    const bool application_version=cnmt.key.type==NcmContentMetaType_Application || cnmt.key.type==NcmContentMetaType_Patch;
-    if (hosversionAtLeast(6,0,0) && (linked_package.empty() || application_version)) {
+    if (hosversionAtLeast(6,0,0) && ns::IsLaunchVersionKey(cnmt.key)) {
         R_TRY(avmInitialize());
         ON_SCOPE_EXIT(avmExit());
 

@@ -172,6 +172,38 @@ UsbImportTitle InstalledOnly(const UsbImportTitle& source,u64 id,u64 application
 }
 void RetailUsb(const UsbImportTitle& row){world.cnmts[row.record.content.front().info.content_id]=Cnmt(row);UsbFiles();}
 int Main(){
+    {
+        Reset();auto converted=Row();RetailUsb(converted);
+        auto& raw=world.cnmts[converted.record.content.front().info.content_id];raw[48]^=0x80;
+        UsbImportScan scan;REQUIRE(!ScanUsbImports(nullptr,scan,7,nullptr,false,true));
+        REQUIRE(scan.complete && scan.unresolved_ownership.empty() && scan.titles.size()==1 && scan.titles[0].verify_ownership_in_database);
+        REQUIRE(!ScanUsbImports(nullptr,scan,7,nullptr,false,false) && scan.unresolved_ownership.size()==1);
+    }
+    {
+        Reset();auto game=Row();RetailUsb(game);
+        auto& raw=world.cnmts[game.record.content.front().info.content_id];raw[0]^=8;
+        UsbImportScan scan;REQUIRE(!ScanUsbImports(nullptr,scan,7,nullptr,false,true));
+        REQUIRE(scan.unresolved_ownership.empty() && scan.protected_content.size()==3 && !scan.titles[0].record.application_id);
+    }
+    {
+        Reset();auto game=Row();RetailUsb(game);
+        auto& raw=world.cnmts[game.record.content.front().info.content_id];raw[12]=2;
+        UsbImportScan scan;REQUIRE(!ScanUsbImports(nullptr,scan,7,nullptr,false,true));
+        REQUIRE(scan.unresolved_ownership.empty() && scan.protected_content.size()==3 && scan.titles.empty());
+        raw.pop_back();REQUIRE(!ScanUsbImports(nullptr,scan,7,nullptr,false,true));
+        REQUIRE(scan.unresolved_ownership.size()==1 && scan.protected_content.empty());
+    }
+    {
+        Reset();auto game=Row();RetailUsb(game);
+        auto& dirs=world.lists["/registered"];
+        const auto meta=game.record.content.front().info.content_id;
+        u8 digest[32];sha256CalculateHash(digest,meta.data(),meta.size());
+        char shard[9];snprintf(shard,sizeof(shard),"%08X",unsigned(digest[0]^1));
+        if(!world.lists.contains(std::string("/registered/")+shard))dirs.push_back({shard,true,0});
+        world.lists[std::string("/registered/")+shard].push_back({HexId(&meta)+".nca",false,4096});
+        UsbImportScan scan;REQUIRE(!ScanUsbImports(nullptr,scan,7,nullptr,false,true));
+        REQUIRE(scan.unresolved_ownership.empty() && scan.protected_content.size()==3);
+    }
     // Empty or absent /registered is a successful no-op even if the installed
     // database cannot open. No ticket, map, HOME or installation mutation.
     for(bool folder:{false,true}){Reset();world.open_result=Fault;if(folder)world.lists["/registered"]={};UsbImportScan empty;

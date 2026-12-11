@@ -593,7 +593,7 @@ Result CheckUsbRecordRouting(ui::ProgressBox* p,u64 generation,const NcmContentM
     R_TRY(s.Snapshot(plan.after));R_UNLESS(plan.before==plan.after,nexus::Invalid);
     nexus::Log("LR1-route-readback",0,key.id);return s.Check();
 }
-Result ReadUsbRoutingContent(std::set<std::array<u8,16>>& ids){
+Result ReadUsbRoutingContent(std::set<std::array<u8,16>>& ids,UsbRouteMappings* mappings){
     ids.clear();FsFileSystem sd{};R_TRY(fsOpenSdCardFileSystem(&sd));ON_SCOPE_EXIT(fsFsClose(&sd));
     repair::Snapshot snapshot;
     for(size_t i=0;i<snapshot.size();++i){
@@ -607,6 +607,7 @@ Result ReadUsbRoutingContent(std::set<std::array<u8,16>>& ids){
     repair::Indexes indexes;R_UNLESS(repair::Decode(snapshot,indexes),nexus::Invalid);
     ids.insert(indexes.content.begin(),indexes.content.end());
     for(const auto& [title,mapping]:indexes.mappings)for(const auto& id:mapping)if(id!=std::array<u8,16>{})ids.insert(id);
+    if(mappings)*mappings=std::move(indexes.mappings);
     return 0;
 }
 Result UsbRoutingReferences(const std::set<std::array<u8,16>>& ids,bool& found){

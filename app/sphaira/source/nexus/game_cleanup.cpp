@@ -46,7 +46,7 @@ std::string CleanupFailure(Result rc){
 Id Identity(const NcmContentId& id){Id out;memcpy(out.data(),&id,16);return out;}
 NcmContentId Content(const Id& id){NcmContentId out;memcpy(&out,id.data(),16);return out;}
 struct File {NcmContentId id{};u64 size{};std::string path;};
-struct Record {NcmContentMetaKey key{};u64 application{};Digest digest{};std::set<Id> ids;Id meta{};};
+struct Record {NcmContentMetaKey key{};u64 application{};Digest digest{};std::set<Id> ids;Id meta{};std::map<u8,Id> programs;};
 struct Inventory {
     Target target{};u64 generation{};
     std::vector<Record> records;
@@ -119,7 +119,8 @@ Result Database(Session& s,Inventory& out){
             R_TRY(ncmContentMetaDatabaseListContentInfo(&s.db,&read,infos.data(),infos.size(),&key,0));R_UNLESS(read==header.content_count,Invalid);
             R_UNLESS(!memcmp(infos.data(),raw.data()+start,infos.size()*sizeof(NcmContentInfo)),Invalid);
         }
-        for(const auto& info:infos){const auto id=Identity(info.content_id);R_UNLESS(id!=Id{}&&record.ids.insert(id).second,Invalid);if(info.content_type==NcmContentType_Meta)record.meta=id;}
+        for(const auto& info:infos){const auto id=Identity(info.content_id);R_UNLESS(id!=Id{}&&record.ids.insert(id).second,Invalid);if(info.content_type==NcmContentType_Meta)record.meta=id;
+            if(key.type==NcmContentMetaType_Application && info.content_type==NcmContentType_Program)record.programs.emplace(info.id_offset,id);}
         references+=record.ids.size();R_UNLESS(references<=MaxReferences,Invalid);
         out.references.push_back({record.application,record.ids});out.records.push_back(std::move(record));
     }
@@ -133,17 +134,18 @@ Result PhysicalFiles(Session& s,Inventory& out,bool sizes=true){
         for(const auto& bucket:buckets){
             R_TRY(s.Check());const std::string name(bucket.name,strnlen(bucket.name,sizeof(bucket.name)));
             // Desktop metadata beside the 256 shards is not game content.
-            if(!bucket.directory&&!name.ends_with(".nca"))continue;
-            R_UNLESS(bucket.directory&&name.size()==8&&name.substr(0,6)=="000000"&&nexus::usb_import::Hex(name[6])>=0&&nexus::usb_import::Hex(name[7])>=0,Invalid);
+            if(!bucket.directory || name.size()!=8 || name.substr(0,6)!="000000" ||
+               nexus::usb_import::Hex(name[6])<0 || nexus::usb_import::Hex(name[7])<0)continue;
             std::vector<nexus::Entry> entries;R_TRY(client.List(s.generation,"/registered/"+name,entries));
             for(const auto& entry:entries){Id id{};const std::string filename(entry.name,strnlen(entry.name,sizeof(entry.name)));
                 // Files without an NCA content ID cannot be referenced by a
                 // game. Leave them untouched without blocking game deletion.
-                if(!nexus::usb_import::ContentName(filename,id))continue;
+                if(entry.directory || !nexus::usb_import::ContentName(filename,id))continue;
                 const auto content=Content(id);const auto path=CanonicalUsbContentPath(content);
                 const auto listed="/registered/"+name+"/"+filename;
                 const auto fold=[](char c){return c>='A'&&c<='Z'?char(c+'a'-'A'):c;};
-                R_UNLESS(!entry.directory&&path.size()==listed.size()&&std::equal(path.begin(),path.end(),listed.begin(),[&](char a,char b){return fold(a)==fold(b);})&&entry.size<=INT64_MAX,Invalid);
+                if(path.size()!=listed.size() || !std::equal(path.begin(),path.end(),listed.begin(),[&](char a,char b){return fold(a)==fold(b);}))continue;
+                R_UNLESS(entry.size<=INT64_MAX,Invalid);
                 R_UNLESS(out.files.size()<MaxFiles&&out.files.emplace(id,File{content,entry.size,path}).second,Invalid);
             }
         }
@@ -167,16 +169,33 @@ void MergeUsbOwnership(const UsbImportScan& scan,Inventory& out){
     // The installed database has already been bounded and read twice via
     // Database/GetContentInfo. Its exact ID references remain authoritative
     // when a known game's on-drive header/CNMT is damaged or legacy-shaped.
-    // Unknown metadata from another system still blocks deletion: never guess
-    // that its potential shared references are disposable.
+    // Protect exact IDs for known payloads. Keep unbounded metadata separate.
     std::set<Id> installed;
-    for(const auto& record:out.records)installed.insert(record.ids.begin(),record.ids.end());
+    std::multimap<Id,const Record*> by_meta;
+    for(const auto& record:out.records){
+        installed.insert(record.ids.begin(),record.ids.end());
+        if(record.meta!=Id{})by_meta.emplace(record.meta,&record);
+    }
     for(const auto& id:scan.unresolved_ownership)if(!installed.contains(Identity(id)))out.unresolved_usb.insert(Identity(id));
+    if(!scan.protected_content.empty()){
+        core::Reference protected_files{};
+        for(const auto& id:scan.protected_content)protected_files.content.insert(Identity(id));
+        out.references.push_back(std::move(protected_files));
+    }
     for(const auto& title:scan.titles){
         const auto& record=title.record;
         if(!record.application_id || record.content.empty())continue;
         core::Reference ref;ref.application=record.application_id;
         for(const auto& content:record.content)ref.content.insert(Identity(content.info.content_id));
+        if(title.verify_ownership_in_database){
+            // Converted packages can retain content IDs that differ from their
+            // hashes. Require an exact installed manifest before deleting by them.
+            const auto matches=by_meta.equal_range(Identity(record.content.front().info.content_id));
+            const bool confirmed=std::any_of(matches.first,matches.second,[&](const auto& entry){
+                return entry.second->application==ref.application && entry.second->ids==ref.content;
+            });
+            if(!confirmed)ref.application=0;
+        }
         out.references.push_back(std::move(ref));
         if(!title.name.empty())out.names.try_emplace(record.application_id,title.name);
     }
@@ -230,6 +249,7 @@ Result ReadInventory(ui::ProgressBox* p,Target target,Inventory& out,bool placeh
     for(const auto& [id,f]:out.files){add(id.data(),id.size());add(&f.size,8);}
     for(const auto& [id,size]:out.placeholders){add(id.data(),id.size());add(&size,8);}
     for(auto app:out.home)add(&app,8);add(&out.usb_unknown,sizeof(out.usb_unknown));
+    for(const auto& id:out.unresolved_usb)add(id.data(),id.size());
     sha256ContextGetHash(&hash,out.stamp.data());return s.Check();
 }
 std::set<Id> PhysicalIds(const Inventory& i){std::set<Id> ids;for(const auto& [id,f]:i.files)ids.insert(id);return ids;}
@@ -335,6 +355,7 @@ Result KeepSharedRecord(ui::ProgressBox* p,Target target,const Record& record,bo
 }
 struct RemovalState {
     Inventory before;
+    std::set<Id> route_guards;
     std::vector<File> files;
     std::vector<Record> remove_records;
     std::vector<ncm::ContentStorageRecord> home_before,home_after;
@@ -640,7 +661,7 @@ Result ScanCleanup(ui::ProgressBox* p,Target target,CleanupScan& scan){
     for(const auto& [id,size]:i.placeholders)scan.items.push_back({CleanupKind::Placeholder,target,0,i.generation,size,Content(id),"Unfinished install "_nx+HexId(id.data()),"Could be a paused download. Close all installers and delete only if the install is no longer wanted."_nx});
     scan.detail=std::to_string(scan.items.size())+" items to review. Nothing selected or deleted automatically. Saves, mods, homebrew folders and system files are kept. Removing a game also checks its unused tickets."_nx;
     scan.detail+=" Use Cleanup > Unused tickets to check the system ticket database."_nx;
-    if(i.usb_unknown)scan.detail+=" Some USB metadata could not be identified. Game/content deletion is blocked until it can be read; unfinished installs can still be reviewed."_nx;
+    if(i.usb_unknown)scan.detail+=" Some USB metadata could not be identified. Unverified files are kept. You can still remove a selected game from Installed games."_nx;
     return 0;
 }
 // Restrict cleanup to this reviewed title family. A nearby ID alone does not
@@ -678,6 +699,25 @@ Result RemoveUnusedGameTickets(ui::ProgressBox* p,Session& session,u64 game,cons
     R_UNLESS(report.tickets_removed==requested.size(),Invalid);
     return 0;
 }
+// A route left by another console can be the last evidence that it uses an
+// archive. Routes protect content, but cannot authorize deleting an archive.
+Result ProtectOtherUsbRoutes(u64 application,Inventory& inventory,std::set<Id>& guards){
+    std::set<Id> mapped;UsbRouteMappings routes;
+    R_TRY(ReadUsbRoutingContent(mapped,&routes));
+    std::set<std::tuple<u64,Id,Id>> children;
+    for(const auto& record:inventory.records){
+        if(record.application!=application || record.key.id!=application ||
+           record.programs.size()<2 || !record.programs.contains(0) || (application&255))continue;
+        for(const auto& [offset,program]:record.programs)if(offset)
+            children.emplace(application+offset,record.meta,program);
+    }
+    for(const auto& [title,refs]:routes){
+        if(title==application || children.contains({title,refs[0],refs[2]}))continue;
+        for(const auto& id:refs)if(id!=Id{})guards.insert(id);
+    }
+    if(!guards.empty())inventory.references.push_back({0,guards});
+    return 0;
+}
 static Result PrepareGameRemoval(ui::ProgressBox* p,const CleanupItem& item,GameRemovalPlan& plan){
     if(item.kind==CleanupKind::Ticket)return PreviewTicketRemoval(p,item,plan);
     plan={};CleanupStage("checking the selected game and storage"_nx);R_UNLESS(nexus::ValidTarget(item.target),Invalid);
@@ -689,6 +729,8 @@ static Result PrepareGameRemoval(ui::ProgressBox* p,const CleanupItem& item,Game
     }
     auto state=std::make_shared<RemovalState>();R_TRY(ReadInventory(p,item.target,state->before,item.kind!=CleanupKind::Game));const auto& i=state->before;
     if(item.generation)R_UNLESS(item.generation==i.generation,nexus::Unavailable);
+    if(item.target==Target::Usb && item.kind!=CleanupKind::Placeholder)
+        R_TRY(ProtectOtherUsbRoutes(item.kind==CleanupKind::Game?item.application:0,state->before,state->route_guards));
     if(item.kind==CleanupKind::Game&&item.cleanup_only&&i.home.contains(item.application)){
         plan.detail="This game is now on HOME. It is no longer eligible for cleanup, so no files were removed. Use Installed games if you intentionally want to uninstall it."_nx;
         return Invalid;
@@ -705,15 +747,25 @@ static Result PrepareGameRemoval(ui::ProgressBox* p,const CleanupItem& item,Game
     if(item.kind==CleanupKind::Placeholder){const auto found=i.placeholders.find(Identity(item.content));R_UNLESS(found!=i.placeholders.end()&&found->second==item.bytes,Invalid);plan.bytes=found->second;plan.files=1;}
     else{
         CleanupStage("checking ownership of USB game files"_nx);
-        if(i.usb_unknown){
+        if(i.usb_unknown && (item.kind!=CleanupKind::Game || item.cleanup_only)){
             plan.detail="No files were removed. "_nx+std::to_string(i.unresolved_usb.size())+" USB content file(s) could not be matched to game ownership, including this system's installed-game database. Repair USB library or reinstall the affected content from your original backup, then retry. Details: switch/nexusmanager/nexus.log"_nx;
             return Invalid;
         }
         if(item.kind==CleanupKind::Game){auto selection=core::Select(item.application,i.references,PhysicalIds(i));ids=std::move(selection.remove);state->shared=selection.shared.size();}
         else{const auto id=Identity(item.content);R_UNLESS(core::Unreferenced(i.references,PhysicalIds(i)).contains(id),Invalid);R_UNLESS(i.files.at(id).size==item.bytes,Invalid);ids.insert(id);}
+        if(i.usb_unknown){
+            // An unreadable manifest may reference any selected payload. Only
+            // this console's independently verified game records can be removed.
+            if(ids.empty() && !state->shared){
+                plan.detail="No game files on this USB drive could be confirmed for this title. Its registrations were kept."_nx;
+                return Invalid;
+            }
+            plan.retained=ids.size();
+            ids.clear();
+        }
         for(const auto& id:ids){state->files.push_back(i.files.at(id));R_UNLESS(plan.bytes<=UINT64_MAX-i.files.at(id).size,Invalid);plan.bytes+=i.files.at(id).size;}
         plan.files=state->files.size();
-        if(item.include_game_packages){
+        if(item.include_game_packages && !i.usb_unknown){
             R_UNLESS(item.kind==CleanupKind::Game&&item.target==Target::Usb&&!item.cleanup_only,Invalid);
             std::set<std::string> sources;R_TRY(LinkedSourcePaths(i.generation,item.application,sources));
             std::set<std::string> reviewed;
@@ -738,6 +790,7 @@ static Result PrepareGameRemoval(ui::ProgressBox* p,const CleanupItem& item,Game
     plan.shared=state->shared;plan.records=state->remove_records.size();plan.item=item;plan.item.generation=i.generation;plan.state=std::move(state);
     plan.detail="Removes only the reviewed game content from "_nx+std::string(nexus::TargetName(item.target))+". Saved progress is kept."_nx;
     if(item.kind==CleanupKind::Game)plan.detail+=" Includes its base game, updates and DLC on this storage. Manager also removes their unused tickets after checking other installed copies."_nx;
+    if(plan.retained)plan.detail+=" USB files kept because their exclusive use could not be verified: "_nx+std::to_string(plan.retained)+".";
     return 0;
 }
 Result PreviewGameRemoval(ui::ProgressBox* p,const CleanupItem& item,GameRemovalPlan& plan){
@@ -761,8 +814,8 @@ Result ApplyGameRemoval(ui::ProgressBox* p,const GameRemovalPlan& plan,GameRemov
     // Rebuild the entire proof, not just a size check on the selected file.
     GameRemovalPlan fresh;const auto preview_result=PreviewGameRemoval(p,plan.item,fresh);
     if(R_FAILED(preview_result)){report.detail=fresh.detail;return preview_result;}const auto& now=*fresh.state;
-    R_UNLESS(before.before.stamp==now.before.stamp&&before.before.generation==now.before.generation&&plan.bytes==fresh.bytes&&plan.files==fresh.files&&plan.shared==fresh.shared&&plan.records==fresh.records,Invalid);
-    R_UNLESS(plan.packages==fresh.packages,Invalid);
+    R_UNLESS(before.before.stamp==now.before.stamp&&before.before.generation==now.before.generation&&plan.bytes==fresh.bytes&&plan.files==fresh.files&&plan.shared==fresh.shared&&plan.retained==fresh.retained&&plan.records==fresh.records,Invalid);
+    R_UNLESS(plan.packages==fresh.packages && before.route_guards==now.route_guards,Invalid);
     const auto same_home=[](const auto& a,const auto& b){return a.size()==b.size()&&std::equal(a.begin(),a.end(),b.begin(),[](const auto& x,const auto& y){return x.storage_id==y.storage_id&&nexus::SameMetaKey(x.key,y.key);});};
     R_UNLESS(same_home(before.home_before,now.home_before)&&same_home(before.home_after,now.home_after),Invalid);
     Session session(p);R_TRY(session.Open(plan.item.target,plan.item.kind==CleanupKind::Placeholder));R_UNLESS(session.generation==plan.item.generation,Invalid);
@@ -801,6 +854,10 @@ Result ApplyGameRemoval(ui::ProgressBox* p,const GameRemovalPlan& plan,GameRemov
             std::set<Id> missing;for(const auto& f:now.files)missing.insert(Identity(f.id));
             if(plan.item.kind==CleanupKind::Game)for(const auto& r:now.before.references)if(r.application==plan.item.application)
                 for(const auto& id:r.content)if(!now.before.files.contains(id))missing.insert(id);
+            // An absent file can still have routing used by another title.
+            for(const auto& ref:now.before.references)if(ref.application!=plan.item.application)
+                for(const auto& id:ref.content)missing.erase(id);
+            if(now.before.usb_unknown)missing.clear();
             std::vector<NcmContentId> removed;for(const auto& id:missing)removed.push_back(Content(id));
             std::vector<u64> titles;if(plan.item.kind==CleanupKind::Game)titles.push_back(plan.item.application);
             report.restart=true;R_TRY(RemoveDeletedUsbRouting(p,session.generation,removed,titles));
@@ -823,6 +880,7 @@ Result ApplyGameRemoval(ui::ProgressBox* p,const GameRemovalPlan& plan,GameRemov
     const auto rc=perform();report.complete=R_SUCCEEDED(rc);
     if(report.complete)report.detail="Removed "_nx+std::to_string(report.removed)+" file(s). Saved progress was kept. "_nx+std::to_string(plan.shared)+" shared file(s) kept."_nx;
     else{(void)logline("STOPPED",std::to_string(rc));report.detail+=" Removed so far: "_nx+std::to_string(report.removed)+" file(s).";}
+    if(report.complete && plan.retained)report.detail+=" Kept "_nx+std::to_string(plan.retained)+" USB file(s) because another game may use them."_nx;
     if(report.complete&&plan.item.kind==CleanupKind::Game){
         std::set<u64> titles;
         for(const auto& record:now.before.records)if(record.application==plan.item.application)titles.insert(record.key.id);
@@ -1126,6 +1184,8 @@ Digest RemovalFingerprint(const GameRemovalPlan& plan,const std::set<u64>& batch
     const bool family=plan.item.kind==CleanupKind::Game && !plan.item.cleanup_only;
     if(!family){number(plan.files);number(plan.bytes);number(plan.shared);number(plan.records);}
     if(plan.state){
+        number(plan.retained);
+        for(const auto& id:plan.state->before.unresolved_usb)add(id.data(),id.size());
         if(family){
             // Two selected games can share an NCA. Removing the first changes
             // what the second exclusively owns. Pin the complete family and
@@ -1203,7 +1263,7 @@ Result ApplyCleanupBatch(ui::ProgressBox* p,const CleanupBatchPlan& batch,Cleanu
             GameRemovalPlan fresh;const auto checked=PreviewGameRemoval(p,entry.item,fresh);R_TRY(p->ShouldExitResult());
             if(R_FAILED(checked)||RemovalFingerprint(fresh,batch_games)!=entry.selection){++report.skipped;R_TRY(line("SKIPPED_CHANGED",entry,checked?checked:Invalid));continue;}
             R_TRY(line("APPROVED",entry,0));GameRemovalReport one;
-            const auto rc=ApplyGameRemoval(p,fresh,one);report.restart|=one.restart;report.files+=one.removed;report.bytes+=one.bytes;
+            const auto rc=ApplyGameRemoval(p,fresh,one);report.restart|=one.restart;report.files+=one.removed;report.retained+=fresh.retained;report.bytes+=one.bytes;
             report.tickets_removed+=one.tickets_removed;report.tickets_used+=one.tickets_used;report.tickets_pending+=one.tickets_pending;
             if(R_FAILED(rc)){++report.failed;R_TRY(line("STOPPED",entry,rc));return rc;}
             ++report.removed;if(entry.item.kind==CleanupKind::Game)report.removed_games.push_back(entry.item.application);R_TRY(line("REMOVED",entry,0));
@@ -1214,6 +1274,7 @@ Result ApplyCleanupBatch(ui::ProgressBox* p,const CleanupBatchPlan& batch,Cleanu
     report.detail="Removed "_nx+std::to_string(report.removed)+" selected item(s). Skipped "_nx+std::to_string(report.skipped)+" that could not be verified or changed since review. Saved progress was kept."_nx;
     if(report.tickets_removed)report.detail+=" Unused tickets removed: "_nx+std::to_string(report.tickets_removed)+".";
     if(report.tickets_used)report.detail+=" Tickets kept for installed or registered content: "_nx+std::to_string(report.tickets_used)+".";
+    if(report.retained)report.detail+=" USB file(s) kept because another game may use them: "_nx+std::to_string(report.retained)+".";
     if(report.tickets_pending)report.detail+=" Open Ticket Manager to finish checking permissions for "_nx+std::to_string(report.tickets_pending)+" game(s)."_nx;
     if(R_FAILED(rc))report.detail+=" Deletion stopped. Review what remains before retrying."_nx;
     if(report.restart)report.detail+=" Fully restart the Switch before launching or reinstalling USB games."_nx;

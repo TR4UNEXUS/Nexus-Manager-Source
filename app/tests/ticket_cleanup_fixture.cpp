@@ -36,7 +36,8 @@ Provider Detect(Result& r){r=Fault;return provider;}
 struct Status{u64 generation{};bool Available()const{return usb;}};
 struct Info{bool directory{};u64 size{};};
 struct Entry{char name[260]{};bool directory{};u64 size{};};
-struct Client{bool opened{};Result Query(Status& s){opened=true;s.generation=generation;return 0;}Result Check(u64 g){Status s;Query(s);return usb&&g==generation?0:Unavailable;}Result Stat(u64,const std::string&,Info&);Result List(u64,const std::string&,std::vector<Entry>&){return Fault;}};
+static std::map<std::string,std::vector<Entry>> listing;
+struct Client{bool opened{};Result Query(Status& s){opened=true;s.generation=generation;return 0;}Result Check(u64 g){Status s;Query(s);return usb&&g==generation?0:Unavailable;}Result Stat(u64,const std::string&,Info&);Result List(u64,const std::string& path,std::vector<Entry>& out){auto it=listing.find(path);if(it==listing.end())return Fault;out=it->second;return 0;}};
 namespace titles{static std::map<u64,std::pair<std::string,u8>> names;std::string TicketGameName(u64 id,u8& type){auto it=names.find(id);if(it==names.end())return {};type=it->second.second;return it->second.first;}}
 namespace lifecycle{bool CanPoll(){return poll;}}
 namespace transfer{enum class Mode{Off,Ftp};Mode Active(){return active?Mode::Ftp:Mode::Off;}bool LibraryStorageAvailable(){return !active;}}
@@ -104,7 +105,7 @@ Result ncmContentStorageGetSizeFromContentId(NcmContentStorage* s,s64* size,cons
 Result ncmContentStorageGetContentCount(NcmContentStorage* s,s32* count){*count=stores[size_t(*s)].files.size()+3;return read_error;}
 Result ncmContentStorageListContentId(NcmContentStorage* s,NcmContentId* out,s32 capacity,s32* count,s32 offset){
  R_TRY(read_error);*count=0;s32 index=0;for(const auto& [id,f]:stores[size_t(*s)].files)if(index++>=offset&&*count<capacity)out[(*count)++]=f.id;return 0;}
-std::string CanonicalUsbContentPath(const NcmContentId& id){return HexId(&id);}
+std::string CanonicalUsbContentPath(const NcmContentId& id){return "/registered/00000001/"+HexId(&id)+".nca";}
 FILE* OpenLog(const char* path,const char*){assert(std::string(path)=="sdmc:/switch/nexusmanager/cleanup-tickets-last.log");return tmpfile();}
 constexpr int FsContentAttributes_All=15;
 struct NcmRightsId{FsRightsId rights_id{};};
@@ -117,7 +118,7 @@ Result ncmContentStorageGetRightsIdFromContentId(NcmContentStorage* store,NcmRig
 #define fopen OpenLog
 // FUNCTIONS_PRODUCTION
 #undef fopen
-void Add(Target t,u8 id,const Rights& rights){const auto index=size_t(t);const auto key=I(id);stores[index].files.emplace(key,File{Content(key),4096,HexId(key.data())});
+void Add(Target t,u8 id,const Rights& rights){const auto index=size_t(t);const auto key=I(id);stores[index].files.emplace(key,File{Content(key),4096,t==Target::Usb?CanonicalUsbContentPath(Content(key)):HexId(key.data())});
  nca::Header h;memcpy(&h.rights_id,rights.data(),16);h.size=4096;headers[index][key]=h;}
 void Reset(){native.clear();nexus::titles::names.clear();stores={};headers={};routes.clear();es::common={R(App),R(Other)};es::personal.clear();es::error=es::delete_error=0;es::deletes=0;es::change_count=es::leave_ticket=false;
  nexus::provider=nexus::Provider::Present;nexus::usb=nexus::poll=true;nexus::active=false;nexus::generation=9;inventory_error=read_error=route_error=0;inventories=header_reads=0;change_inventory=changed_header=false;
@@ -198,5 +199,15 @@ int main(){using namespace sphaira::nexusapp;using namespace sphaira;ui::Progres
  assert(!session.Open(Target::Usb));auto u=stores[2].files.at(I(2));u.path=CanonicalUsbContentPath(u.id);assert(RemovedFileAbsent(session,u));stores[2].files.erase(I(2));assert(!RemovedFileAbsent(session,u));
  Reset();assert(!session.Open(Target::Sd));Inventory physical;assert(!InventoryPhysicalFiles(session,physical)&&physical.files.size()==1); // 4 filesystem entries, 1 NCA
  assert(!FileMatches(session,stores[0].files.at(I(1))));assert(!session.Open(Target::Usb));auto uf=stores[2].files.at(I(2));uf.path=CanonicalUsbContentPath(uf.id);assert(!FileMatches(session,uf));
+ {
+     Inventory listed;
+     nexus::listing["/registered"]={{"desktop metadata",true,0},{"unrelated.nca",false,1},{"00000001",true,0},{"00000002",true,0}};
+     nexus::Entry game{},misplaced{};const auto name=HexId(I(9).data())+".NCA";
+     strcpy(game.name,name.c_str());game.size=1024;
+     strcpy(misplaced.name,(HexId(I(8).data())+".nca").c_str());misplaced.size=2048;
+     nexus::listing["/registered/00000001"]={game,{"thumbs.db",false,9},{"nested folder",true,0}};
+     nexus::listing["/registered/00000002"]={misplaced};
+     assert(!InventoryPhysicalFiles(session,listed) && listed.files.size()==1 && listed.files.contains(I(9)));
+ }
  std::cout<<"Production ticket and location tests passed: all storage, missing/unused rights, personal tickets, disconnected/replaced USB, placeholders, corruption, races, cancellation, post-delete confirmation, SD+USB labels\n";
 }

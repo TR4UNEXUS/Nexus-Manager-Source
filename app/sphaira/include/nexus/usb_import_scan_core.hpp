@@ -22,7 +22,8 @@ template<class T> T Read(std::span<const std::uint8_t> bytes,std::size_t at){
 }
 inline int Hex(char c){return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:c>='A'&&c<='F'?c-'A'+10:-1;}
 inline bool ContentName(std::string_view name,std::array<std::uint8_t,16>& id){
-    if(name.size()!=36 || name.substr(32)!=".nca")return false;
+    if(name.size()!=36 || name[32]!='.' || (name[33]!='n' && name[33]!='N') ||
+       (name[34]!='c' && name[34]!='C') || (name[35]!='a' && name[35]!='A'))return false;
     for(std::size_t i=0;i<id.size();++i){const auto a=Hex(name[i*2]),b=Hex(name[i*2+1]);if(a<0||b<0)return false;id[i]=a*16+b;}
     return std::any_of(id.begin(),id.end(),[](auto b){return b!=0;});
 }
@@ -97,6 +98,32 @@ inline bool ParseCnmt(std::span<const std::uint8_t> bytes,Meta& out,std::string&
             return fail("Content metadata has an invalid or duplicate NCA reference."_nx);
         out.content.push_back(c);
     }
+    return true;
+}
+
+// Some non-game manifests have a complete, simple packed-content table.
+// It can protect its listed files without assigning them to a user game.
+inline bool ReadProtectionList(std::span<const std::uint8_t> raw,std::uint64_t program,
+                               std::vector<std::array<std::uint8_t,16>>& ids){
+    ids.clear();
+    if(raw.size()<32 || raw.size()>MaxMetaBytes || !program || Read<std::uint64_t>(raw,0)!=program)return false;
+    const auto type=raw[12];
+    // System updates can have additional sets of dependencies.
+    if(type!=1 && type!=2 && type!=4 && type!=5)return false;
+    if(raw[13]!=0 || raw[22]!=0 || Read<std::uint16_t>(raw,18)!=0)return false;
+    const auto ext=Read<std::uint16_t>(raw,14),count=Read<std::uint16_t>(raw,16);
+    const std::size_t start=32+ext,end=start+std::size_t(count)*56;
+    if(!count || count>MaxContent || (raw.size()!=end && raw.size()!=end+32))return false;
+    std::vector<std::array<std::uint8_t,16>> parsed;
+    parsed.reserve(count);
+    for(std::size_t at=start;at<end;at+=56){
+        std::array<std::uint8_t,16> id{};
+        std::copy_n(raw.begin()+at+32,id.size(),id.begin());
+        if(id==decltype(id){} || !std::equal(id.begin(),id.end(),raw.begin()+at) ||
+           raw[at+54]<1 || raw[at+54]>6)return false;
+        parsed.push_back(id);
+    }
+    ids=std::move(parsed);
     return true;
 }
 

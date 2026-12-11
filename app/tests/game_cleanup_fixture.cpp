@@ -82,8 +82,8 @@ enum class UsbImportStatus{Ready,AlreadyRegistered,Incomplete};
 enum class UsbImportRegistration{Unknown,Usb};
 struct UsbImportScan {
     struct Ref {struct {NcmContentId content_id;u64 size{};} info;};
-    struct Row {struct {u64 application_id{};std::vector<Ref> content;NcmContentMetaKey key{};} record;std::string name;UsbImportStatus status{};UsbImportRegistration registration{};};
-    std::vector<NcmContentId> unresolved_ownership;std::vector<Row> titles;bool complete{true};u64 generation{};
+    struct Row {struct {u64 application_id{};std::vector<Ref> content;NcmContentMetaKey key{};} record;std::string name;UsbImportStatus status{};UsbImportRegistration registration{};bool verify_ownership_in_database{};};
+    std::vector<NcmContentId> unresolved_ownership,protected_content;std::vector<Row> titles;bool complete{true};u64 generation{};
 };
 // STATE_PRODUCTION
 static Inventory live;
@@ -117,6 +117,7 @@ Result FileMatches(Session& s,const File& f){R_TRY(s.Check());R_TRY(preflight_er
 Result KeepSharedRecord(ui::ProgressBox*,Target,const Record& r,bool& result){result=keep.contains(r.key.id);return 0;}
 Result UsbRoutingReferences(const std::set<Id>&,bool& found){found=false;return 0;}
 static std::set<Id> pc_routes;
+using UsbRouteMappings=std::map<u64,std::array<Id,3>>;static UsbRouteMappings mappings;
 Result RemoveDeletedUsbRouting(ui::ProgressBox*,u64 generation,const std::vector<NcmContentId>& ids,const std::vector<u64>& apps){
     assert(live.target==Target::Usb&&generation==live.generation);++route_calls;
     for(const auto& id:ids)assert(!live.files.contains(Identity(id)));for(auto id:apps)assert(id==app);if(!route_error)for(const auto& cid:ids)pc_routes.erase(Identity(cid));return route_error;}
@@ -125,7 +126,7 @@ Result Delete(const NcmContentId& id){++deletes;if(fail_delete&&deletes==fail_de
 FILE* OpenLog(const char* path,const char* mode){assert((std::string(path)=="sdmc:/switch/nexusmanager/cleanup-last.log"||std::string(path)=="sdmc:/switch/nexusmanager/cleanup-all-last.log")&&std::string(mode)=="wb");return tmpfile();}
 void Reset(Target target=Target::Sd){
     missing_tickets.clear();ticket_error=absence_error=placeholder_error=0;
-    archives.clear();live={};home.clear();keep.clear();deletes=route_calls=db_removes=home_changes=snapshots=0;inventory_error=preflight_error=route_error=gate_error=home_error=0;fail_delete=0;change_stamp=change_generation=false;
+    mappings.clear();archives.clear();live={};home.clear();keep.clear();deletes=route_calls=db_removes=home_changes=snapshots=0;inventory_error=preflight_error=route_error=gate_error=home_error=0;fail_delete=0;change_stamp=change_generation=false;
     live.target=target;live.generation=target==Target::Usb?7:0;live.home={app,other};
     for(u8 id=1;id<=5;++id)live.files.emplace(I(id),File{Content(I(id)),u64(id)*100,"/registered/"+std::to_string(id)});
     for(u8 id=1;id<=3;++id){Record r;r.application=app;r.key={app+id,1,u8(0x7f+id),0};r.ids={I(id),I(4)};live.records.push_back(r);home.push_back({r.key,u8(nexus::LogicalStorage(target))});live.references.push_back({app,r.ids});}
@@ -201,7 +202,7 @@ Result ImportUsbLibrary(ui::ProgressBox*,const UsbImportScan& scan,UsbImportResu
 }
 Result ValidatePcTicketReceipt(nexus::Client&,const PcRemoval&,const std::set<u64>&){return 0;}
 Result ReadPcReceipt(nexus::Client& client,const PcRemoval&,nexus::pc::Receipt& r,Digest& digest,nexus::pc::Receipt* fresh=nullptr){R_UNLESS(client.connected,Invalid);if(fresh)*fresh=pc_fresh;r=pc_receipt;digest={};return 0;}
-Result ReadUsbRoutingContent(std::set<Id>& out){out=pc_routes;return 0;}
+Result ReadUsbRoutingContent(std::set<Id>& out,UsbRouteMappings* rows=nullptr){out=pc_routes;if(rows)*rows=mappings;return 0;}
 Result RemoveUnusedGameTickets(ui::ProgressBox*,Session&,u64,const std::set<u64>&,GameRemovalReport&){return 0;}
 std::vector<CleanupItem> verified_orphans;
 Result ScanUnlinkedContent(ui::ProgressBox*,Target,CleanupScan& scan){scan.items=verified_orphans;return 0;}
@@ -308,7 +309,7 @@ int main(){using namespace sphaira::nexusapp;sphaira::ui::ProgressBox p;
         assert(route_calls==(t==Target::Usb?1u:0u));
     }
     // Regression for the reported ownership rejection: a damaged known NCA
-    // uses its installed database reference; genuinely unknown metadata blocks.
+    // uses its installed database reference; opaque metadata protects physical files.
     for(auto target:{Target::Sd,Target::Internal,Target::Usb}){
         Reset(target);placeholder_error=Fault;GameRemovalPlan plan;GameRemovalReport report;
         assert(!PreviewGameRemoval(&p,Item(),plan)&&!ApplyGameRemoval(&p,plan,report)&&report.complete);
@@ -323,14 +324,54 @@ int main(){using namespace sphaira::nexusapp;sphaira::ui::ProgressBox p;
     {
         Reset(Target::Usb);UsbImportScan scan;scan.unresolved_ownership={Content(I(90))};
         MergeUsbOwnership(scan,live);assert(live.usb_unknown&&live.unresolved_usb.size()==1);
-        GameRemovalPlan plan;assert(PreviewGameRemoval(&p,Item(),plan));
-        assert(plan.detail.find("1 USB content file")!=std::string::npos&&!deletes&&!db_removes);
+        GameRemovalPlan plan;GameRemovalReport report;assert(!PreviewGameRemoval(&p,Item(),plan));
+        assert(!plan.files && plan.retained==3 && plan.records==3 && plan.shared==1);
+        assert(!ApplyGameRemoval(&p,plan,report) && report.complete && !deletes && db_removes==3);
+        assert(live.files.size()==5 && home.empty());
+    }
+    {
+        Reset(Target::Usb);UsbImportScan scan;
+        scan.protected_content={Content(I(90)),Content(I(2))};
+        MergeUsbOwnership(scan,live);
+        GameRemovalPlan plan;GameRemovalReport report;
+        assert(!PreviewGameRemoval(&p,Item(),plan) && plan.shared==2 && plan.files==2);
+        assert(!ApplyGameRemoval(&p,plan,report) && report.complete && report.removed==2);
+        assert(live.files.contains(I(2)) && live.files.contains(I(4)) && live.files.contains(I(5)));
+    }
+    {
+        Reset(Target::Usb);live.files.erase(I(4));pc_routes.insert(I(4));
+        GameRemovalPlan plan;GameRemovalReport report;
+        assert(!PreviewGameRemoval(&p,Item(),plan) && !ApplyGameRemoval(&p,plan,report));
+        assert(pc_routes.contains(I(4)));
+    }
+    {
+        Reset(Target::Usb);mappings[other]={I(90),I(1),I(91)};
+        GameRemovalPlan plan;GameRemovalReport report;
+        assert(!PreviewGameRemoval(&p,Item(),plan) && plan.shared==2);
+        assert(!ApplyGameRemoval(&p,plan,report) && report.removed==2 && live.files.contains(I(1)));
+    }
+    {
+        Reset(Target::Usb);GameRemovalPlan plan;GameRemovalReport report;
+        mappings[other]={I(90),I(1),I(91)};
+        assert(!PreviewGameRemoval(&p,Item(),plan));
+        mappings[other][1]=I(2);
+        assert(ApplyGameRemoval(&p,plan,report) && !deletes && !db_removes);
+    }
+    for(bool matching:{false,true}){
+        Reset(Target::Usb);
+        auto& installed=live.records[0];installed.meta=I(1);
+        UsbImportScan scan;UsbImportScan::Row row;row.verify_ownership_in_database=true;
+        row.record.application_id=app;row.record.content={{{Content(I(1))}},{{Content(matching?I(4):I(2))}}};
+        scan.titles.push_back(row);MergeUsbOwnership(scan,live);
+        GameRemovalPlan plan;GameRemovalReport report;
+        assert(!PreviewGameRemoval(&p,Item(),plan) && !ApplyGameRemoval(&p,plan,report));
+        assert(live.files.contains(I(1))==!matching && live.files.contains(I(4)));
     }
     {
         Reset(Target::Usb);GameRemovalPlan plan;GameRemovalReport report;
         assert(!PreviewGameRemoval(&p,Item(),plan));UsbImportScan scan;scan.unresolved_ownership={Content(I(90))};
         MergeUsbOwnership(scan,live);assert(ApplyGameRemoval(&p,plan,report));
-        assert(report.detail.find("1 USB content file")!=std::string::npos&&!deletes&&!db_removes&&!home_changes);
+        assert(!deletes&&!db_removes&&!home_changes);
     }
     {
         Reset(Target::Usb);UsbImportScan scan;
@@ -353,7 +394,7 @@ int main(){using namespace sphaira::nexusapp;sphaira::ui::ProgressBox p;
     Reset();assert(!PreviewGameRemoval(&p,Item(),plan));home_error=Fault;assert(ApplyGameRemoval(&p,plan,report)==Fault&&!db_removes);home_error=0;assert(!PreviewGameRemoval(&p,Item(),plan)&&plan.files==0);assert(!ApplyGameRemoval(&p,plan,report));
     Reset();live.home.erase(app);CleanupScan scan;assert(!ScanCleanup(&p,live.target,scan));assert(scan.items.size()==3); // one family, one orphan, one placeholder
     auto orphan=*std::find_if(scan.items.begin(),scan.items.end(),[](const auto& i){return i.kind==CleanupKind::Content;});assert(!PreviewGameRemoval(&p,orphan,plan)&&plan.files==1);assert(!ApplyGameRemoval(&p,plan,report)&&live.files.contains(I(1))&&!live.files.contains(I(5)));
-    Reset(Target::Usb);live.usb_unknown=true;assert(!ScanCleanup(&p,live.target,scan)&&scan.items.size()==1);assert(PreviewGameRemoval(&p,Item(),plan));
+    Reset(Target::Usb);live.usb_unknown=true;assert(!ScanCleanup(&p,live.target,scan)&&scan.items.size()==1);assert(!PreviewGameRemoval(&p,Item(),plan) && plan.files==0);
     const auto unfinished=scan.items[0];assert(unfinished.kind==CleanupKind::Placeholder&&!PreviewGameRemoval(&p,unfinished,plan));assert(!ApplyGameRemoval(&p,plan,report)&&live.files.size()==5&&live.placeholders.empty());
     Reset();auto protected_app=Item();protected_app.application=0x0100000000000001;assert(PreviewGameRemoval(&p,protected_app,plan));protected_app.application=0x05004e584d470000ULL;assert(PreviewGameRemoval(&p,protected_app,plan));
     running_id=app;assert(PreviewGameRemoval(&p,Item(),plan));running_id=0x05004e584d470000ULL;

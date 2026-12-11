@@ -20,6 +20,15 @@ namespace nexus {constexpr Result Invalid=123;}
 constexpr Result Result_YatiNcaNotFound=124;
 enum {NcmContentMetaType_Unknown=0,NcmContentMetaType_Application=0x80,NcmContentMetaType_Patch=0x81,NcmContentMetaType_AddOnContent=0x82,NcmContentMetaType_DataPatch=0x84,NcmContentInstallType_Full=0,NcmContentType_Meta=0,NcmContentType_Control=3};
 struct NcmContentMetaKey{u64 id{};u32 version{};u8 type{};};
+namespace ncm {struct ContentStorageRecord {NcmContentMetaKey key;};}
+namespace ns {
+// VERSION_FILTER
+unsigned opens{},writes{};u32 last{};
+Result avmInitialize(){++opens;return 0;}
+Result avmPushLaunchVersion(u64,u32 v){++writes;last=v;return 0;}
+// HOME_VERSION
+}
+constexpr int NCM_STORAGE_IDS[]={4,5};
 std::vector<NcmContentMetaKey> installed;unsigned publication_calls{},fail_publication{},prepared{},fail_prepare{},ticket_calls{};
 Result ncmContentMetaDatabaseList(int* db,s32* total,s32* count,NcmContentMetaKey* out,size_t capacity,u8,u64,u64,u64,u8){*total=*db?installed.size():0;*count=std::min<size_t>(capacity,*total);if(*count)std::copy_n(installed.begin(),*count,out);return 0;}
 Result ncmContentMetaDatabaseHas(int*,bool* out,const NcmContentMetaKey* key){*out=std::any_of(installed.begin(),installed.end(),[&](const auto& i){return i.id==key->id&&i.version==key->version&&i.type==key->type;});return 0;}
@@ -39,7 +48,7 @@ u64 ApplicationId(const CnmtCollection&){return 100;}
 struct Yati {
     bool defer_reuse_publication{};struct Dest{Result Validate(){return 0;}} dest;Dest* destination=&dest;
     struct Diagnostic{std::string completion;} diag;Diagnostic* diagnostic=&diag;
-    Config config;InstallOutcome* outcome{};int ncm_db[2]{1,0},db{1};
+    Config config;InstallOutcome* outcome{};int ncm_db[2]{1,0},db{1},storage_id{4};
     Yati(ui::ProgressBox*,source::Base*){}
     Result Setup(const ConfigOverride& override){
         outcome=override.outcome;defer_reuse_publication=override.reuse_existing_usb_only;
@@ -56,11 +65,35 @@ struct Yati {
     Result GetLatestVersion(const CnmtCollection&,u32&,bool&);
     Result ShouldSkip(const CnmtCollection&,bool&);
 };
+bool hosversionAtLeast(int,int,int){return true;}
+Result InstallLaunchVersion(u64 app_id,const CnmtCollection& cnmt,u32 latest_version_num){
+    using namespace ns;
+    // INSTALL_VERSION
+    return 0;
+}
 // GET_LATEST_PRODUCTION
 // SHOULD_SKIP_PRODUCTION
 // INSTALL_INTERNAL_PRODUCTION
 int main(){
     ui::ProgressBox progress;source::Base source;InstallOutcome outcome;
+    {
+        const NcmContentMetaKey base{100,0,NcmContentMetaType_Application},patch{101,5,NcmContentMetaType_Patch},
+            dlc{102,9,NcmContentMetaType_AddOnContent},data{103,15,NcmContentMetaType_DataPatch};
+        Yati engine(&progress,&source);CnmtCollection input;u32 latest{};bool skip{};
+        installed={dlc,data,patch};input.key=base;
+        assert(!engine.GetLatestVersion(input,latest,skip) && latest==5 && !skip);
+        installed={data,dlc};input.key=patch;
+        assert(!engine.GetLatestVersion(input,latest,skip) && latest==5);
+        input.key=dlc;assert(!engine.GetLatestVersion(input,latest,skip) && latest==0);
+        std::vector<ncm::ContentStorageRecord> records{{dlc},{data}};
+        assert(!ns::SetLowestLaunchVersion(100,records) && ns::opens==0 && ns::writes==0);
+        records.push_back({base});records.push_back({patch});std::reverse(records.begin(),records.end());
+        assert(!ns::SetLowestLaunchVersion(100,records) && ns::writes==1 && ns::last==5);
+        assert(!InstallLaunchVersion(100,input,9) && ns::writes==1);
+        input.key=data;assert(!InstallLaunchVersion(100,input,15) && ns::writes==1);
+        input.key=patch;assert(!InstallLaunchVersion(100,input,5) && ns::writes==2 && ns::last==5);
+        installed.clear();
+    }
     ConfigOverride options;options.outcome=&outcome;
     const container::Collections base{{"base.cnmt.nca",100,1,NcmContentMetaType_Application}};
     // Existing callers still inherit saved filtering; NAS explicitly disables

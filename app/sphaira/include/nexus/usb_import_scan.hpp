@@ -14,6 +14,7 @@ struct UsbImportTitle {
     std::vector<FsRightsId> required_tickets,archived_tickets;
     UsbImportRegistration registration{UsbImportRegistration::Unknown};
     bool missing_tickets{};
+    bool verify_ownership_in_database{};
     bool needs_home_import{}; // Verified USB item lacks a current-system record or has an available original ticket.
 };
 struct UsbImportScan {
@@ -24,6 +25,9 @@ struct UsbImportScan {
     // identities so deletion can consult the installed database without
     // treating an unreadable unrelated file as permission to delete anything.
     std::vector<NcmContentId> unresolved_ownership;
+    // Damaged payloads and unassigned manifests with a complete reference list.
+    // These exact files are retained even when removing an installed game.
+    std::vector<NcmContentId> protected_content;
     bool complete{};
     std::string detail;
 };
