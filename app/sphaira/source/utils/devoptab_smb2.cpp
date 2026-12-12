@@ -165,7 +165,8 @@ int Device::devoptab_open(void *fileStruct, const char *path, int flags, int mod
     file->fd = smb2_open(this->smb2, path, flags);
     if (!file->fd) {
         log_write("[SMB2] smb2_open() failed: %s\n", smb2_get_error(this->smb2));
-        return -EIO;
+        const int error=nterror_to_errno(smb2_get_nterror(this->smb2));
+        return error>0?-error:-EIO;
     }
 
     return 0;
@@ -174,8 +175,7 @@ int Device::devoptab_open(void *fileStruct, const char *path, int flags, int mod
 int Device::devoptab_close(void *fd) {
     auto file = static_cast<File*>(fd);
 
-    smb2_close(this->smb2, file->fd);
-    return 0;
+    return smb2_close(this->smb2, file->fd);
 }
 
 ssize_t Device::devoptab_read(void *fd, char *ptr, size_t len) {

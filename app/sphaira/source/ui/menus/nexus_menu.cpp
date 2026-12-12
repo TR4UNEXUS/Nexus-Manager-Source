@@ -213,7 +213,7 @@ void Menu::OpenInstallSources(){
         sources.Add<SidebarEntryCallback>("Import shared USB library"_nx,[]{nexusapp::DisplaySharedUsbLibrary();},true,
             "Open Manager from HOME with the drive connected to back up its library. Import it here to add your USB games. Some games need their original permissions on this Switch."_nx);
         sources.Add<SidebarEntryBool>("Allow modified game headers"_nx,App::GetApp()->m_skip_rsa_header_fixed_key_verify,
-            "Accept an invalid NCA header signature during a normal install, including installs sent from a PC. USB installs still check the game data."_nx);
+            "Allow rebuilt headers for installs and for network games linked through microSD. Manager checks the game data when it accepts a rebuilt header for a microSD link."_nx);
     });
 }
 void Menu::OpenDirectNsp(){

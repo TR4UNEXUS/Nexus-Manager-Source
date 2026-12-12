@@ -148,6 +148,8 @@ struct LinkedPackageSource {
 };
 Result PrepareGameFolderNsp(ui::ProgressBox*,nexus::Client&,u64 generation,const LinkedPackageSource&,
                             const std::string& destination,const LinkedPackageSource* existing,std::string& detail,bool quick_link=false);
+Result ConvertNasPackage(ui::ProgressBox*,const LinkedPackageSource&,const std::string& destination,
+                         const std::string& mount,bool nfs,std::string& detail);
 Result LinkUsbPackageSet(ui::ProgressBox*,const std::vector<LinkedPackageSource>&,const ConfigOverride&,u64 expected_application);
 
 Result InstallFromFile(ui::ProgressBox* pbox, fs::Fs* fs, const fs::FsPath& path, const ConfigOverride& override = {});

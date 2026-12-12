@@ -8,6 +8,7 @@
 #include "ui/sidebar.hpp"
 #include "ui/popup_list.hpp"
 #include "ui/file_manager_layout.hpp"
+#include "nexus/package.hpp"
 #include "app.hpp"
 #include "image.hpp"
 #include "utils/utils.hpp"
@@ -304,7 +305,13 @@ void Menu::Draw(NVGcontext* vg,Theme* theme){
                 if(!image.data.empty())it->second=nvgCreateImageRGBA(vg,image.w,image.h,0,image.data.data());
             }
             gfx::drawImage(vg,68,y+5,40,40,it->second>0?it->second:App::GetDefaultImage(),5);}
-        else {label=nexusmanager::Display(files[i].name);right=files[i].directory?"Folder"_nx:utils::formatSizeStorage(files[i].size);}
+        else {
+            const auto& file=files[i];
+            label=nexusmanager::Display(file.name);
+            right=file.directory?"Folder"_nx:utils::formatSizeStorage(file.size);
+            if(!file.directory && nexus::package::Supported(file.name))
+                right=std::string(nexus::package::Label(file.name))+"  "+right;
+        }
         if(mode==Mode::Files && files[i].directory){
             gfx::drawRect(vg,72,y+19,29,21,nvgRGBA(110,157,244,100),3);
             gfx::drawRect(vg,72,y+14,14,9,accent,2);

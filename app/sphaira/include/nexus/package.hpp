@@ -39,4 +39,14 @@ constexpr Kind Classify(std::string_view path) {
     return Kind::Unsupported;
 }
 constexpr bool Supported(std::string_view path) {return Classify(path)!=Kind::Unsupported;}
+constexpr const char* Label(std::string_view path) {
+    switch(Classify(path)){
+        case Kind::Nsp:return "NSP";
+        case Kind::Xci:return "XCI";
+        case Kind::Nsz:return "NSZ";
+        case Kind::Xcz:return "XCZ";
+        default:return "";
+    }
+}
+
 } // namespace nexus::package

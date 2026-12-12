@@ -716,8 +716,8 @@ bool PairedTransfer(std::string_view op,std::string_view relative,uint64_t size,
         return false;
     }
     if(op=="NASCAPS" && size==0 && mode==Mode::PairedWifi && lifecycle::CanPoll() && sphaira::devoptab::PairedNetworkAvailable())
-        return sphaira::devoptab::PairedNetworkSdAvailable()?send("NASDIR2 SDNET1\n",15):send("NASDIR2\n",8);
-    if(op=="NASROOTS" || op=="NASDIR2" || op=="NASDIR" || op=="NASSCAN" || op=="NASLINK" || op=="NASRESULT"){
+        return sphaira::devoptab::PairedNetworkSdAvailable()?send("NASDIR2 SDNET1 NASCONVERT\n",26):send("NASDIR2 NASCONVERT\n",19);
+    if(op=="NASROOTS" || op=="NASDIR2" || op=="NASDIR" || op=="NASSCAN" || op=="NASCONVERT" || op=="NASLINK" || op=="NASRESULT"){
         if(size || mode!=Mode::PairedWifi || !lifecycle::CanPoll())return false;
         if(!sphaira::devoptab::PairedNetworkAvailable())return send("UNSUPPORTED\n",12);
         const auto nonce=relative.substr(0,32);
@@ -733,7 +733,7 @@ bool PairedTransfer(std::string_view op,std::string_view relative,uint64_t size,
         std::scoped_lock lock(queueMutex);
         if(installBusy||ftpStream||!jobs.empty())return send("BUSY\n",5);
         directupload::Link job{};
-        job.network_job=true;job.network_read=op!="NASLINK";job.generation=pairedUsbGeneration.load();
+        job.network_job=true;job.network_read=op!="NASLINK" && op!="NASCONVERT";job.generation=pairedUsbGeneration.load();
         job.folder=std::string(nonce)+"|"+std::string(op)+"|"+std::string(relative.size()>32?relative.substr(33):std::string_view{});
         return directupload::links.Start(nonce,job) && send("ACCEPTED\n",9);
     }

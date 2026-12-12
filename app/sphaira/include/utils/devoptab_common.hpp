@@ -169,6 +169,7 @@ struct MountDevice {
     virtual ssize_t devoptab_seek(void *fd, off_t pos, int dir) { return 0; }
     virtual int devoptab_fstat(void *fd, struct stat *st) { return -EIO; }
     virtual int devoptab_unlink(const char *path) { return -EIO; }
+    virtual int devoptab_link(const char*,const char*) { return -ENOTSUP; }
     virtual int devoptab_rename(const char *oldName, const char *newName) { return -EIO; }
     virtual int devoptab_mkdir(const char *path, int mode) { return -EIO; }
     virtual int devoptab_rmdir(const char *path) { return -EIO; }

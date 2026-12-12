@@ -147,7 +147,7 @@ Result ReadDirectFolder(SessionPtr session,const std::string& root,ProgressBox* 
         const auto playable=nexus::linked_folder::LinkPath(file.path);
         if(!usb && playable!=file.path){
             if(originals.contains(sd?Fold(playable):playable))continue;
-            reason="Prepare the NSP or XCI for this compressed package before linking from this source."_nx;
+            reason=sd?"Prepare the NSP or XCI before linking from microSD."_nx:"Select this NSZ or XCZ in the browser and choose Convert on NAS. Then scan again."_nx;
         }
         if(reason.empty()){
             DirectScanSource source(io,file,usb);std::vector<nexus::direct_play::Record> records;
@@ -156,7 +156,11 @@ Result ReadDirectFolder(SessionPtr session,const std::string& root,ProgressBox* 
             if(R_SUCCEEDED(rc)){
                 if(library.Add(file,records,DirectGameName(records.front().app,file.path)))continue;
                 reason="This package contains more than one game's metadata. Choose separate game packages."_nx;
-            }else if(reason.empty())reason="Could not read this game's content information."_nx;
+            }else {
+                nexus::Log("direct-play-scan-package",rc,index);
+                if(reason.empty())reason="Could not read this game's content information."_nx;
+                char code[20];std::snprintf(code,sizeof(code)," (0x%08X)",rc);reason+=code;
+            }
         }
         library.skipped.push_back(file.path+"\n"+reason);
     }

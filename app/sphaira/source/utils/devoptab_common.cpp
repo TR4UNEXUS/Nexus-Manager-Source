@@ -115,12 +115,14 @@ int devoptab_close(struct _reent *r, void *fd) {
     SCOPED_RWLOCK(&g_rwlock, false);
     SCOPED_MUTEX(&file->device->mutex);
 
+    int result=0;
     if (file->fd) {
-        file->device->mount_device->devoptab_close(file->fd);
+        result=file->device->mount_device->devoptab_close(file->fd);
         free(file->fd);
     }
 
     std::memset(file, 0, sizeof(*file));
+    if(result<0)return set_errno(r,-result);
     return r->_errno = 0;
 }
 
@@ -205,7 +207,7 @@ int devoptab_unlink(struct _reent *r, const char *_path) {
     return r->_errno = 0;
 }
 
-int devoptab_rename(struct _reent *r, const char *_oldName, const char *_newName) {
+int publish_path(struct _reent *r, const char *_oldName, const char *_newName, bool hard_link) {
     auto device = static_cast<Device*>(r->deviceData);
     SCOPED_RWLOCK(&g_rwlock, false);
     SCOPED_MUTEX(&device->mutex);
@@ -228,13 +230,16 @@ int devoptab_rename(struct _reent *r, const char *_oldName, const char *_newName
         return set_errno(r, EIO);
     }
 
-    const auto ret = device->mount_device->devoptab_rename(oldName, newName);
+    const auto ret = hard_link ? device->mount_device->devoptab_link(oldName, newName) : device->mount_device->devoptab_rename(oldName, newName);
     if (ret) {
         return set_errno(r, -ret);
     }
 
     return r->_errno = 0;
 }
+int devoptab_rename(struct _reent *r,const char *from,const char *to) { return publish_path(r,from,to,false); }
+int devoptab_link(struct _reent *r,const char *from,const char *to) { return publish_path(r,from,to,true); }
+
 
 int devoptab_mkdir(struct _reent *r, const char *_path, int mode) {
     auto device = static_cast<Device*>(r->deviceData);
@@ -515,6 +520,7 @@ constexpr devoptab_t DEVOPTAB = {
     .seek_r       = devoptab_seek,
     .fstat_r      = devoptab_fstat,
     .stat_r       = devoptab_lstat,
+    .link_r       = devoptab_link,
     .unlink_r     = devoptab_unlink,
     .rename_r     = devoptab_rename,
     .mkdir_r      = devoptab_mkdir,

@@ -51,7 +51,7 @@ Result NetworkAction(ProgressBox* p,std::string_view op,std::string_view arg,con
         }else R_UNLESS(generation && generation==review->generation,nexus::Unavailable);
         profile=review->profile;
     }else{
-        R_UNLESS((op=="NASDIR" || op=="NASDIR2" || op=="NASSCAN") && arg.size()>=65,nexus::Invalid);
+        R_UNLESS((op=="NASDIR" || op=="NASDIR2" || op=="NASCONVERT" || op=="NASSCAN") && arg.size()>=65,nexus::Invalid);
         profile=arg.substr(0,64);path=arg.substr(64);
         R_UNLESS(Canonical(path),nexus::Invalid);
     }
@@ -82,6 +82,11 @@ Result NetworkAction(ProgressBox* p,std::string_view op,std::string_view arg,con
     if(root!="/")path=path=="/"?root:root+path;
     R_UNLESS(Canonical(path),nexus::Invalid);
     detail="Could not read this folder. Check the saved share and the server connection."_nx;
+    if(op=="NASCONVERT"){
+        CopyIO io(session,p);Entry item;bool exists{};
+        R_TRY(io.Stat(false,path,item,exists));R_UNLESS(exists,nexus::Unavailable);
+        return ConvertOnNas(session,p,item,detail);
+    }
     if(op=="NASDIR" || op=="NASDIR2"){
         const bool full=op=="NASDIR2";
         CopyIO io(session,p);std::vector<std::string> names;R_TRY(io.List(false,path,names));

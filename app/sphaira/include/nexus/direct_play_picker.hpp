@@ -10,6 +10,7 @@ std::vector<network::browser::Row> FolderRows(const std::string& path,const std:
     std::vector<Row> rows;
     rows.push_back({"Scan this folder"_nx,"Include subfolders"_nx,Kind::Action,[scan,path]{scan(path);}});
     for(const auto& child:folders){
+        if(!child.directory)continue;
         const auto& next=child.path;
         Row row{files::Leaf(next),"Folder"_nx,Kind::Folder,[open,next]{open(next);}};
         row.scan_folder=[scan,next]{scan(next);};

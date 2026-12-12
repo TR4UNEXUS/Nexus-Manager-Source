@@ -31,6 +31,7 @@ private:
     ssize_t devoptab_seek(void *fd, off_t pos, int dir) override;
     int devoptab_fstat(void *fd, struct stat *st) override;
     int devoptab_unlink(const char *path) override;
+    int devoptab_link(const char* from,const char* to) override;
     int devoptab_rename(const char *oldName, const char *newName) override;
     int devoptab_mkdir(const char *path, int mode) override;
     int devoptab_rmdir(const char *path) override;
@@ -158,7 +159,7 @@ bool Device::Mount() {
             nfs_set_timeout(nfs, this->config.timeout);
         }
         nfs_set_readonly(nfs, this->config.read_only);
-        if (this->config.read_only) {
+        if (this->config.read_only || this->config.extra.contains("nexus_conversion")) {
             // The default hard mount retries forever even after the RPC
             // timeout. Read-only copy/install sessions must return an error
             // on disconnect so their protected worker can finish safely.
@@ -225,8 +226,7 @@ int Device::devoptab_open(void *fileStruct, const char *path, int flags, int mod
 int Device::devoptab_close(void *fd) {
     auto file = static_cast<File*>(fd);
 
-    nfs_close(nfs, file->fd);
-    return 0;
+    return nfs_close(nfs, file->fd);
 }
 
 ssize_t Device::devoptab_read(void *fd, char *ptr, size_t len) {
@@ -330,6 +330,10 @@ int Device::devoptab_unlink(const char *path) {
     }
 
     return 0;
+}
+
+int Device::devoptab_link(const char* from,const char* to) {
+    return nfs_link(nfs,from,to);
 }
 
 int Device::devoptab_rename(const char *oldName, const char *newName) {

@@ -301,6 +301,44 @@ public:
     }
 };
 
+void ScanDirectFolder(SessionPtr,const std::string&);
+Result MountLocation(SessionPtr,const Connection&,const std::string&,std::string&,bool writable=false);
+std::string PackageSize(const Entry& file){
+    const std::string label=nexus::package::Label(file.path);
+    return (label.empty()?std::string{}:label+"  ")+utils::formatSizeStorage(file.size);
+}
+
+Result ConvertOnNas(SessionPtr session,ProgressBox* p,const Entry& file,std::string& detail){
+    const auto& c=session->connection;
+    const auto output=nexus::linked_folder::LinkPath(file.path);
+    R_UNLESS((c.protocol=="SMB" || c.protocol=="NFS") && !file.directory && Canonical(file.path) && output!=file.path,nexus::Invalid);
+    std::string password;
+    const bool known=KnownPassword(c,password);
+    R_UNLESS(c.protocol!="SMB" || c.user.empty() || known,nexus::Unavailable);
+    // The browser remains read-only. This second mount exists only for the confirmed conversion.
+    auto writer=std::make_shared<Session>();
+    R_TRY(MountLocation(writer,c,password,detail,true));
+    ON_SCOPE_EXIT(UmountNeworkDevice(writer->mount));
+    CopyIO io(session,p);
+    DirectScanSource source(io,file,false);
+    detail="Could not convert the package. Check the source file and available space on the NAS."_nx;
+    return yati::ConvertNasPackage(p,{&source,file.path,file.size},output,writer->mount.toString(),c.protocol=="NFS",detail);
+}
+void OfferNasConversion(SessionPtr session,const Entry& file){
+    const auto out=nexus::linked_folder::LinkPath(file.path);
+    auto prompt=std::string(nexus::package::Label(file.path))+" "+std::string("needs conversion for Direct Play. Save a playable copy beside the original on your NAS? The share needs write access and space for the expanded file."_nx)+"\n\n"+Leaf(out);
+    App::Push<OptionBox>(prompt,"Cancel"_nx,"Convert on NAS"_nx,0,[=](auto choice){
+        if(!choice || *choice!=1)return;
+        auto detail=std::make_shared<std::string>();
+        App::Push<ProgressBox>(0,"Converting on NAS"_nx,Leaf(file.path),[=](ProgressBox* p){return ConvertOnNas(session,p,file,*detail);},
+            [=](Result rc){
+                if(R_FAILED(rc)){App::PushErrorBox(rc,*detail);return;}
+                App::Push<OptionBox>(Leaf(out)+"\n"+std::string("Saved on the NAS. Scan this folder to link the game and its updates to HOME?"_nx),
+                    "Done"_nx,"Scan folder"_nx,0,[=](auto scan){if(scan && *scan==1)ScanDirectFolder(session,Parent(out));});
+            },ProgressBoxOption::None,nexus::safety::Operation::MayWrite);
+    });
+}
+
 #ifdef NEXUS_NETWORK_DIRECT_PLAY
 #include "network_play_action.inc"
 #endif
@@ -311,6 +349,8 @@ void PickPackage(SessionPtr session,const Entry& item){
     if(kind==nexus::package::Kind::Nsp || kind==nexus::package::Kind::Xci)
         menu->Add<SidebarEntryCallback>("Direct Play from server"_nx,[=]{LinkNetworkGame(session,item);},"Link this file to HOME and read it from your server as you play."_nx);
 #endif
+    if(nexus::linked_folder::LinkPath(item.path)!=item.path && (session->protocol=="SMB" || session->protocol=="NFS"))
+        menu->Add<SidebarEntryCallback>("Convert on NAS"_nx,[=]{OfferNasConversion(session,item);},"Keep the original and create a playable file in the same folder."_nx);
     menu->Add<SidebarEntryCallback>("Install picked file"_nx,[=]{ChooseInstallDestination(session,item);},"Next choose SD Card or USB Drive. The original file stays on the NAS."_nx);
     App::Push(std::move(menu));
 }
@@ -501,7 +541,7 @@ void BrowseGameFolders(SessionPtr session,const std::string& path,BrowserState b
             if(rc==nexus::Invalid)continue;
             R_TRY(rc);
             if(!exists)continue;
-            if(item.directory)folders->push_back(item);
+            if(item.directory || nexus::package::Supported(item.path))folders->push_back(item);
         }
         std::sort(folders->begin(),folders->end(),[](const Entry& a,const Entry& b){return Fold(a.path)<Fold(b.path);});
         return 0;
@@ -511,6 +551,12 @@ void BrowseGameFolders(SessionPtr session,const std::string& path,BrowserState b
         auto rows=nexus::direct_play::FolderRows(path,*folders,
             [session,weak](const auto& child){if(auto state=weak.lock())BrowseGameFolders(session,child,state);},
             [session](const auto& child){ScanDirectFolder(session,child);});
+        for(const auto& file:*folders)if(!file.directory){
+            rows.push_back({Leaf(file.path),PackageSize(file),BrowserKind::File,[=]{
+                if(!local && nexus::linked_folder::LinkPath(file.path)!=file.path){OfferNasConversion(session,file);return;}
+                ScanDirectFolder(session,Parent(file.path));
+            }});
+        }
         std::function<void()> back;
         if(path!=nexus::network::StartFolder(session->connection))back=[session,weak,path]{if(auto state=weak.lock())BrowseGameFolders(session,Parent(path),state);};
         browser->Replace(std::string("Direct Play"_nx)+" / "+session->name,path,std::move(rows),
@@ -536,7 +582,7 @@ void Browse(SessionPtr session,const std::string& path,BrowserState browser){
             [session,path]{ScanDirectFolder(session,path);}});
 #endif
         if(path!="/"&&!(session->purpose==Purpose::Install))rows.push_back({"Copy this folder to USB","Choose destination",BrowserKind::Action,[=]{Destination(session,path,"/");}});
-        for(const auto& item:*entries)rows.push_back({Leaf(item.path),item.directory?"Folder"_nx:utils::formatSizeStorage(item.size),item.directory?BrowserKind::Folder:BrowserKind::File,[=]{
+        for(const auto& item:*entries)rows.push_back({Leaf(item.path),item.directory?"Folder"_nx:PackageSize(item),item.directory?BrowserKind::Folder:BrowserKind::File,[=]{
             if(item.directory){if(auto state=weak.lock())Browse(session,item.path,state);}
             else if(nexus::package::Supported(item.path))PickPackage(session,item);else Destination(session,item.path,"/");
         },!item.directory&&nexus::package::Supported(item.path)?item.path:std::string{},item.size});
@@ -551,8 +597,9 @@ void Browse(SessionPtr session,const std::string& path,BrowserState browser){
     },ProgressBoxOption::None,nexus::safety::Operation::ReadOnly);
 }
 void EditConnectionAfterFailure(const Connection&,Purpose);
-Result MountLocation(SessionPtr session,const Connection& c,const std::string& password,std::string& detail){
-    common::MountConfig config;config.name=c.name;config.url=nexus::network::Url(c);config.user=c.user;config.pass=password;config.read_only=true;config.no_stat_file=false;config.no_stat_dir=false;
+Result MountLocation(SessionPtr session,const Connection& c,const std::string& password,std::string& detail,bool writable){
+    common::MountConfig config;config.name=c.name;config.url=nexus::network::Url(c);config.user=c.user;config.pass=password;config.read_only=!writable;config.no_stat_file=false;config.no_stat_dir=false;
+    if(writable)config.extra["nexus_conversion"]="1";
     config.timeout=c.protocol=="SMB"?10:10000;config.extra["domain"]=c.domain;config.extra["host"]=c.host;config.extra["share"]=nexus::network::ShareRoot(c);
     Result connected=nexus::Unavailable;
     if(c.protocol=="SMB"){

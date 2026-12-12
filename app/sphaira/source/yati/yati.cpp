@@ -29,6 +29,7 @@
 #include "yati/nx/keys.hpp"
 #include "yati/nx/crypto.hpp"
 #include "yati/nx/content_hash.hpp"
+#include "nexus/nas_package_output.hpp"
 #include "nexus/content_compat_core.hpp"
 #include "nexus/pc_direct_play.hpp"
 #include "nexus/usb_ticket_store.hpp"
@@ -1562,8 +1563,18 @@ Result Yati::VerifyPackageMember(std::span<TikCollection> tickets,NcaCollection&
     // Quick add registers the bytes as supplied. Full check retains the original
     // header and digest checks. Both paths use the same rights and CNMT parsing.
     R_UNLESS(!network_sd_links || !block,nexus::Invalid);
-    const bool raw_quick=quick_link && !block;
-    if(!raw_quick || network_sd_links) R_TRY(nca::VerifyFixedKey(nca.header,false));
+    bool raw_quick=quick_link && !block;
+    if(!raw_quick || network_sd_links) {
+        const auto signature=nca::VerifyFixedKey(nca.header,false);
+        if(R_FAILED(signature)){
+            // Homebrew repackers rebuild every NCA header. Respect the same
+            // explicit preference as Install, then verify every byte by content ID and CNMT.
+            if(!network_sd_links || !config.skip_rsa_header_fixed_key_verify ||
+               signature!=Result_NcaFailedNcaHeaderHashVerify)return signature;
+            R_UNLESS(nexusapp::HeaderType(nca.type,nca.header.content_type),nexus::Invalid);
+            raw_quick=false;
+        }
+    }
     R_TRY(CheckReuseTicket(nca.header,tickets));
     R_TRY(CheckOriginalPackageLayout(nca,nca.header.size));
     nexus::package_reference::Descriptor descriptor{};
@@ -2476,7 +2487,7 @@ Result ReadLinkedPackage(Yati& yati,const LinkedPackageSource& part,container::C
     container::Collections raw;
     R_TRY(container->GetCollections(raw));
     R_UNLESS(nexus::archive::Prepare(raw,entries),nexus::Invalid);
-    if(kind==nexus::package::Kind::Xci || kind==nexus::package::Kind::Xcz) {
+    if(kind==nexus::package::Kind::Xci || kind==nexus::package::Kind::Xcz || !nexus::install::HasRecognizedMetadata(entries)) {
         std::set<std::string> ids;
         for(auto& member:entries) {
             NcmContentId id{};
@@ -3413,16 +3424,17 @@ Result MatchConvertedPackage(ui::ProgressBox* p,const LinkedPackageSource& origi
 }
 }
 
-Result PrepareGameFolderNsp(ui::ProgressBox* p,nexus::Client& usb,u64 generation,const LinkedPackageSource& input,
-                            const std::string& dest,const LinkedPackageSource* existing,std::string& detail,bool quick_link) {
+template<class Begin,class Append,class Publish>
+static Result ConvertGamePackage(ui::ProgressBox* p,const LinkedPackageSource& input,const std::string& dest,
+                                 const LinkedPackageSource* existing,std::string& detail,bool quick_link,
+                                 Begin begin,Append append_bytes,Publish publish) {
     using Kind=nexus::package::Kind;
     const auto kind=nexus::package::Classify(input.path);
     const bool legacy_nsp=existing && kind==Kind::Xcz && nexus::package::Classify(dest)==Kind::Nsp;
     R_UNLESS((kind==Kind::Nsz || kind==Kind::Xcz) && input.reader && input.size && input.size<=INT64_MAX &&
-             nexus::files::Safe(dest) && nexus::package::EqualAscii(dest,input.path.substr(0,input.path.size()-4)+(kind==Kind::Xcz&&!legacy_nsp?".xci":".nsp")),
+             nexus::files::Canonical(dest) && nexus::package::EqualAscii(dest,input.path.substr(0,input.path.size()-4)+(kind==Kind::Xcz&&!legacy_nsp?".xci":".nsp")),
              nexus::Invalid);
     R_TRY(p->ShouldExitResult());
-    R_TRY(usb.Check(generation));
     container::Collections original;
     if(kind==Kind::Xcz) {
         container::Xci xci(input.reader,input.size,true);R_TRY(xci.GetCollections(original));
@@ -3471,22 +3483,10 @@ Result PrepareGameFolderNsp(ui::ProgressBox* p,nexus::Client& usb,u64 generation
         header=container::Nsp::Build(output,total);
         R_UNLESS(total>0 && u64(total)==header.size()+body_size,nexus::Invalid);
     }
-    if(u64(total)>UINT32_MAX && nexus::UsbReportsFat32(generation)) {
-        detail="This game package is larger than the FAT32 file limit. Use an exFAT USB drive."_nx;
-        return nexus::Invalid;
-    }
-    nexus::PreparedUsbMember staged;
     auto check=[&](){return p->ShouldExitResult();};
     p->NewTransfer(kind==Kind::Xcz?"Converting XCZ to XCI"_nx:"Converting NSZ to NSP"_nx);
-    const auto started=staged.BeginPackage(usb,generation,dest,total,check);
-    if(started==nexus::PreparedNoSpace) {
-        detail="There is not enough space on USB for the converted game."_nx;
-        detail+="\n"+std::string("Required space"_nx)+": "+utils::formatSizeStorage(total);
-        nexus::Space space{};
-        if(R_SUCCEEDED(usb.GetSpace(generation,space)))detail+="\n"+std::string("Free space"_nx)+": "+utils::formatSizeStorage(space.free);
-    }
-    R_TRY(started);
-    R_TRY(staged.Append(header.data(),header.size()));
+    R_TRY(begin(total));
+    R_TRY(append_bytes(header.data(),header.size()));
     u64 written=header.size();
     std::vector<u8> copy(512*1024);
     for(size_t i=0;i<original.size();++i) {
@@ -3497,7 +3497,7 @@ Result PrepareGameFolderNsp(ui::ProgressBox* p,nexus::Client& usb,u64 generation
         auto append=[&](const void* data,size_t length)->Result {
             R_TRY(check());
             R_UNLESS(length<=u64(out.size)-(written-base),nexus::Invalid);
-            R_TRY(staged.Append(data,length));
+            R_TRY(append_bytes(data,length));
             written+=length;p->AddTransferBytes(length);p->UpdateTransfer(written,2*u64(total));
             return 0;
         };
@@ -3526,16 +3526,50 @@ Result PrepareGameFolderNsp(ui::ProgressBox* p,nexus::Client& usb,u64 generation
         if(kind==Kind::Xcz){
             constexpr u8 zero[512]{};
             const auto padding=container::XciPadding(out.size);
-            R_TRY(staged.Append(zero,padding));
+            R_TRY(append_bytes(zero,padding));
             written+=padding;
         }
     }
     p->NewTransfer("Checking converted game"_nx);
     u64 checked{};
-    return staged.PublishPackage(header,check,[&](u64 done,u64 length) {
+    return publish(header,check,[&](u64 done,u64 length) {
         p->AddTransferBytes(done-checked);checked=done;
         p->UpdateTransfer(length+done,2*length);
     });
+}
+
+Result PrepareGameFolderNsp(ui::ProgressBox* p,nexus::Client& usb,u64 generation,const LinkedPackageSource& input,
+                            const std::string& dest,const LinkedPackageSource* existing,std::string& detail,bool quick_link) {
+    R_UNLESS(nexus::files::Safe(dest),nexus::Invalid);
+    R_TRY(usb.Check(generation));
+    nexus::PreparedUsbMember staged;
+    auto check=[&](){return p->ShouldExitResult();};
+    auto begin=[&](u64 total)->Result {
+        if(u64(total)>UINT32_MAX && nexus::UsbReportsFat32(generation)) {
+            detail="This game package is larger than the FAT32 file limit. Use an exFAT USB drive."_nx;
+            return nexus::Invalid;
+        }
+        const auto started=staged.BeginPackage(usb,generation,dest,total,check);
+        if(started==nexus::PreparedNoSpace) {
+            detail="There is not enough space on USB for the converted game."_nx;
+            detail+="\n"+std::string("Required space"_nx)+": "+utils::formatSizeStorage(total);
+            nexus::Space space{};
+            if(R_SUCCEEDED(usb.GetSpace(generation,space)))detail+="\n"+std::string("Free space"_nx)+": "+utils::formatSizeStorage(space.free);
+        }
+        return started;
+    };
+    return ConvertGamePackage(p,input,dest,existing,detail,quick_link,begin,
+        [&](const void* data,size_t n){return staged.Append(data,n);},
+        [&](const auto& header,auto& check,auto progress){return staged.PublishPackage(header,check,progress);});
+}
+
+Result ConvertNasPackage(ui::ProgressBox* p,const LinkedPackageSource& input,const std::string& dest,
+                         const std::string& mount,bool nfs,std::string& detail) {
+    nexus::NasPackageOutput output(mount,dest,nfs,detail);
+    return ConvertGamePackage(p,input,dest,nullptr,detail,false,
+        [&](u64 size){return output.Begin(size);},
+        [&](const void* data,size_t n){return output.Append(data,n);},
+        [&](const auto&,auto& check,auto progress){return output.Publish(check,progress);});
 }
 
 // Read container directories and the small content manifests. Do not create
@@ -3552,10 +3586,11 @@ Result InspectDirectPlayPackage(source::Base& source,const std::string& path,u64
     else {container::Nsp package(&source,size);R_TRY(package.GetCollections(raw));}
     R_UNLESS(nexus::archive::Prepare(raw,members),nexus::Invalid);
     detail="Could not read this game's content information."_nx;
+    const bool named_meta=nexus::install::HasRecognizedMetadata(members);
     for(const auto& member:members){
         NcmContentId id{};
         if(!nexus::compat::ContentName(member.name,&id))continue;
-        if(!cart && !member.name.ends_with(".cnmt.nca") && !member.name.ends_with(".cnmt.ncz"))continue;
+        if(!cart && named_meta && !member.name.ends_with(".cnmt.nca") && !member.name.ends_with(".cnmt.ncz"))continue;
         R_UNLESS(member.offset>=0 && member.size>=s64(sizeof(nca::Header)) && u64(member.offset)<=size && u64(member.size)<=size-u64(member.offset),nexus::Invalid);
         nca::Header encrypted{},header{};
         R_TRY(source.Read2(&encrypted,member.offset,sizeof(encrypted)));
@@ -3592,7 +3627,7 @@ Result InspectDirectPlayPackage(source::Base& source,const std::string& path,u64
         R_UNLESS(records.size()<4096,nexus::Invalid);
         records.push_back({meta.application_id,meta.id,meta.version,meta.type});
     }
-    R_UNLESS(!records.empty(),nexus::Invalid);
+    if(records.empty()){detail="No game manifest was found inside this package."_nx;return nexus::Invalid;}
     detail.clear();return 0;
 }
 
