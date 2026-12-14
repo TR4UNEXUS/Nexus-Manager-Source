@@ -41,6 +41,7 @@ struct Yati{
  source::Base* source;Outcome* outcome{};bool use_package_hashes{};u64 usb_generation=42,diagnostic_title{};
  struct Config{bool skip_if_already_installed{},convert_to_standard_crypto{},lower_master_key{},skip_nca_hash_verify{true};}config;
  Yati(ui::ProgressBox*,source::Base* s):source(s){}
+ bool NormalUsbInstall() const { return false; }
  Result Setup(const ConfigOverride& c){outcome=c.outcome;use_package_hashes=c.use_package_hashes;return 0;}
  void Cleanup(const NcaCollection&){}
  Result ParseTicketsIntoCollection(std::vector<TikCollection>&,const container::Collections&,bool){return 0;}

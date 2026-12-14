@@ -32,6 +32,7 @@ Result InvalidateApplicationControlCache(u64 tid);
 
 // fills out with the number or records available
 Result GetApplicationRecords(u64 id, std::vector<ncm::ContentStorageRecord>& out);
+Result PushLaunchVersion(u64 id, u32 version);
 
 // Only the base application and its update contribute to its launch version.
 inline bool IsLaunchVersionKey(const NcmContentMetaKey& key) {

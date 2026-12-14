@@ -2,6 +2,7 @@
 #include "yati/nx/ns.hpp"
 #include "yati/nx/service_guard.h"
 #include "defines.hpp"
+#include <algorithm>
 
 namespace sphaira::ns {
 namespace {
@@ -85,30 +86,68 @@ Result InvalidateApplicationControlCache(u64 tid) {
 
 Result GetApplicationRecords(u64 id, std::vector<ncm::ContentStorageRecord>& out) {
     out.clear();
-    s32 count{};
-    const auto count_result = nsCountApplicationContentMeta(id, &count);
-    if (R_FAILED(count_result)) {
-        // A fresh title may not have an NS record yet. Do not treat arbitrary
-        // service failures as an empty database: positively enumerate absence.
+    constexpr s32 max_records = 65536;
+    constexpr Result invalid = MAKERESULT(Module_Libnx,LibnxError_BadInput);
+    constexpr Result no_sessions = MAKERESULT(21,3);
+    // A new title can legitimately have no HOME entry. Prove it by listing on
+    // the same session before letting the caller publish an empty history.
+    const auto confirm_absent = [id](Result original_error) -> Result {
         NsApplicationRecord page[128]{};
-        for(s32 offset=0;offset<65536;offset+=128) {
-            s32 read{};
-            R_TRY(nsListApplicationRecord(page,128,offset,&read));
-            R_UNLESS(read>=0 && read<=128,MAKERESULT(Module_Libnx,LibnxError_BadInput));
-            for(s32 i=0;i<read;++i) R_UNLESS(page[i].application_id!=id,count_result);
-            if(read<128) R_SUCCEED();
+        for (s32 offset = 0; offset <= max_records; offset += 128) {
+            s32 count{};
+            R_TRY(serviceDispatchInOut(&g_nsAppSrv, 0, offset, count,
+                .buffer_attrs = { SfBufferAttr_HipcMapAlias | SfBufferAttr_Out },
+                .buffers = { { page, sizeof(page) } }));
+            R_UNLESS(count >= 0 && count <= 128 && offset + count <= max_records, invalid);
+            for (s32 i = 0; i < count; ++i) R_UNLESS(page[i].application_id != id, original_error);
+            if (count < 128) R_SUCCEED();
         }
-        return count_result;
+        return original_error;
+    };
+    s32 expected{};
+    const auto counted = nsCountApplicationContentMeta(id, &expected);
+    if (R_SUCCEEDED(counted)) {
+        R_UNLESS(expected >= 0 && expected <= max_records, invalid);
+        if (!expected) R_SUCCEED();
+    } else if (counted != no_sessions) {
+        return confirm_absent(counted);
     }
-    R_UNLESS(count>=0 && count<=65536,MAKERESULT(Module_Libnx,LibnxError_BadInput));
-    if(!count) R_SUCCEED();
-    s32 records_read{};
-    out.resize(count);
-    R_TRY(ns::ListApplicationRecordContentMeta(0, id, out.data(), out.size(), &records_read));
-    R_UNLESS(records_read==count,MAKERESULT(Module_Libnx,LibnxError_BadInput));
-    out.resize(records_read);
+    // If the count needs an unavailable extra session, the installer can still
+    // list the records on its existing handle. Grow until one call fits them all.
+    std::vector<ncm::ContentStorageRecord> records(R_SUCCEEDED(counted) ? size_t(expected) : 16);
+    for (;;) {
+        s32 read{};
+        const auto rc = ListApplicationRecordContentMeta(0, id, records.data(), records.size(), &read);
+        if (R_FAILED(rc)) {
+            if (counted == no_sessions && records.size() == 16 && rc != no_sessions) return confirm_absent(rc);
+            return rc;
+        }
+        R_UNLESS(read >= 0 && read <= max_records && size_t(read) <= records.size(), invalid);
+        if (R_SUCCEEDED(counted)) R_UNLESS(read == expected, invalid);
+        if (R_SUCCEEDED(counted) || size_t(read) < records.size()) {
+            records.resize(read);
+            out.swap(records);
+            R_SUCCEED();
+        }
+        records.resize(std::min(records.size() * 2, size_t(max_records) + 1));
+    }
+}
 
-    R_SUCCEED();
+Result PushLaunchVersion(u64 id, u32 version) {
+    auto rc = avmInitialize();
+    // Only retry opening the session. A failed write must never be replayed.
+    for (int attempt = 0; rc == MAKERESULT(21,3) && attempt < 3; ++attempt) {
+        svcSleepThread(100'000'000LL << attempt);
+        rc = avmInitialize();
+    }
+    if (R_FAILED(rc)) {
+        nexus::Log("install-open-launch-version-service", rc, id);
+        return rc;
+    }
+    ON_SCOPE_EXIT(avmExit());
+    rc = avmPushLaunchVersion(id, version);
+    if (R_FAILED(rc)) nexus::Log("install-write-launch-version", rc, id);
+    return rc;
 }
 
 Result SetLowestLaunchVersion(u64 id) {
@@ -128,9 +167,7 @@ Result SetLowestLaunchVersion(u64 id, std::span<const ncm::ContentStorageRecord>
     }
 
     if (!found) return 0;
-    R_TRY(avmInitialize());
-    ON_SCOPE_EXIT(avmExit());
-    return avmPushLaunchVersion(id, new_version);
+    return PushLaunchVersion(id, new_version);
 }
 
 } // namespace sphaira::ns

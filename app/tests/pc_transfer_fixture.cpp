@@ -2,6 +2,7 @@
 #include "nexus/direct_upload_writer.hpp"
 #include "nexus/nx_Policy.hpp"
 #include "nexus/transfer_activity.hpp"
+#include "nexus/paired_activity.hpp"
 #include "nexus/ftp_stream.hpp"
 #include "nexus/wifi_link.hpp"
 #include "nexus/badge_format.hpp"
@@ -64,6 +65,15 @@ struct FsDirectoryEntry {char name[769]{};FsDirEntryType type{};s64 file_size{};
 struct FsFileSystem {};
 struct FsFile {std::string path;bool live{};};
 struct FsDir {std::vector<FsDirectoryEntry> entries;size_t pos{};bool live{};};
+// The isolated transfer fixture has no NAS connection or savedata service.
+namespace sphaira::devoptab {
+bool PairedNetworkAvailable(){return false;}
+bool PairedNetworkSdAvailable(){return false;}
+std::string NetworkReport(std::string_view){return {};}
+}
+namespace sphaira::nexusmanager {
+std::string SaveReceipt(std::string_view,unsigned){return {};}
+}
 namespace sphaira::modcontents {
 struct Row {std::string review;};
 struct Listing {std::vector<Row> rows;};
@@ -146,7 +156,7 @@ struct Client {
 };
 namespace pairedcleanup { bool Request(std::string_view,std::string_view,u64,const wifi::Read&,const wifi::Send&){return false;} }
 namespace directupload {
-struct Link {std::string folder;u64 family{},generation{};bool mod{},remove_mod{},paste{},remove_file{},cleanup_scan{},cleanup_apply{};};
+// PRODUCTION_LINK
 // DIRECT_UPLOAD_PRODUCTION
 }
 namespace transfer {

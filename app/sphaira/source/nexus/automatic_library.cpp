@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/automatic_library.hpp"
+#include "nexus/library_text.hpp"
 #include "nexus/pc_direct_play.hpp"
 #include "nexus/nx_Client.hpp"
 #include "defines.hpp"
@@ -108,7 +109,7 @@ Result SaveAutomaticLibrary(const UsbImportScan& scan,const std::atomic_bool& ca
         char id[17]; std::snprintf(id,sizeof(id),"%016llx",static_cast<unsigned long long>(family));
         const auto found = names.find(family);
         const auto name = found!=names.end() ? found->second : game.name.empty() ? std::string(id) : game.name;
-        const std::string head = "NXLIB1\nG\t"+std::string(id)+"\t2\t"+name+"\n";
+        const std::string head = "NXLIB1\nG\t"+std::string(id)+"\t2\t"+nexus::librarytext::Display(name)+"\n";
         // Each package gets its own immutable record so a new DLC path adds one file.
         auto save = [&](const std::string& record) -> Result {
             nexus::sharedlibrary::Games validated;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/library_exchange.hpp"
+#include "nexus/library_text.hpp"
 #include "nexus/automatic_library.hpp"
 #include "nexus/pc_direct_play.hpp"
 #include "nexus/shared_library_format.hpp"
@@ -42,17 +43,17 @@ std::string Hex(const void* data,size_t length){
     return text;
 }
 std::string Id(u64 value){char text[17];std::snprintf(text,sizeof(text),"%016llx",static_cast<unsigned long long>(value));return text;}
-std::string Field(std::string value){for(auto& c:value)if(static_cast<unsigned char>(c)<32)c=' ';return value;}
+using nexus::librarytext::Display;
 std::string Name(u64 id,const std::string& fallback,std::vector<u8>* icon=nullptr){
     const auto cached=title::GetCachedTitleName(id,icon);
-    if(!cached.empty()&&(!icon||!icon->empty()))return Field(cached);
+    if(!cached.empty()&&(!icon||!icon->empty()))return Display(cached);
     auto c=std::make_unique<NsApplicationControlData>();u64 size{};NacpLanguageEntry* e{};
     if(R_FAILED(nsGetApplicationControlData(NsApplicationControlSource_Storage,id,c.get(),sizeof(*c),&size))||
-       size<sizeof(c->nacp)||size>sizeof(*c))return cached.empty()?fallback:Field(cached);
+       size<sizeof(c->nacp)||size>sizeof(*c))return Display(cached.empty()?fallback:cached);
     if(icon&&icon->empty())icon->assign(c->icon,c->icon+(size-sizeof(c->nacp)));
-    if(!cached.empty())return Field(cached);
-    if(c->nacp.titles_data_format||R_FAILED(nacpGetLanguageEntry(&c->nacp,&e))||!e)return fallback;
-    auto len=strnlen(e->name,sizeof(e->name));return len&&len<sizeof(e->name)?Field(std::string(e->name,len)):fallback;
+    if(!cached.empty())return Display(cached);
+    if(c->nacp.titles_data_format||R_FAILED(nacpGetLanguageEntry(&c->nacp,&e))||!e)return Display(fallback);
+    auto len=strnlen(e->name,sizeof(e->name));return len&&len<sizeof(e->name)?Display({e->name,len}):Display(fallback);
 }
 Result WriteLocal(const std::string& text,const char* dest=Export){
     R_TRY(fs::FsNativeSd().CreateDirectoryRecursively("/switch/nexusmanager/pc-library"));
@@ -135,7 +136,7 @@ Result SaveBootMap(const UsbImportScan& scan,const std::atomic_bool& cancel){
         const auto app=t.record.application_id;if(!app||t.meta_path.empty())continue;
         auto [it,added]=names_by_id.try_emplace(app);if(added)it->second=names?Name(app,Id(app)):Id(app);
         u64 size{};for(const auto& c:t.record.content){u64 n{};ncmContentInfoSizeToU64(&c.info,&n);size+=n;}
-        text+="title\t"+Id(app)+"\t"+Id(t.record.key.id)+"\t"+std::to_string(t.record.key.type)+"\t"+std::to_string(t.record.key.version)+"\t"+std::to_string(size)+"\t"+Field(it->second)+"\n";
+        text+="title\t"+Id(app)+"\t"+Id(t.record.key.id)+"\t"+std::to_string(t.record.key.type)+"\t"+std::to_string(t.record.key.version)+"\t"+std::to_string(size)+"\t"+it->second+"\n";
         R_UNLESS(text.size()<=Limit,nexus::Invalid);
     }
     nexus::Info dir{};const auto stat=usb.Stat(scan.generation,"/nexus",dir);
@@ -174,9 +175,9 @@ Result PrepareConnection(ui::ProgressBox* p,u64 gen,const std::string& ticket_re
         if(R_SUCCEEDED(usb.Query(status)) && status.Available() && status.generation==gen && (status.reserved&nexus_mod::CompactCapability))
             out+="notice\tLarge USB mod indexes available\n";
     }
-    if(!ticket_result.empty())out+="notice\tTicket cleanup: "+Field(ticket_result)+"\n";
+    if(!ticket_result.empty())out+="notice\tTicket cleanup: "+Display(ticket_result)+"\n";
     ArtworkPages artwork(id);
-    out+="volume\tinstall-usb\t"+Field(nexus::transfer::VolumeName(nexus::transfer::Use::InstallUsb))+"\n";
+    out+="volume\tinstall-usb\t";out+=nexus::transfer::VolumeName(nexus::transfer::Use::InstallUsb);out+="\n";
     R_TRY(ns::Initialize());ON_SCOPE_EXIT(ns::Exit());
     std::vector<Game> games;R_TRY(ScanGames(p,games));R_TRY(ScanGameLocations(p,games));
     for(const auto& g:games){
@@ -190,20 +191,20 @@ Result PrepareConnection(ui::ProgressBox* p,u64 gen,const std::string& ticket_re
             if(gen){
                 std::set<std::string> paths;
                 const auto links=LocalLinkedSourcePaths(g.id,paths);
-                if(R_FAILED(links)){
-                    paths.clear();out+="notice\tDirect Play source list incomplete for "+Id(g.id)+"\n";
-                }
-                for(const auto& path:paths)out+="notice\tDirect Play source "+Id(g.id)+" "+Field(path)+"\n";
+                if(R_FAILED(links))paths.clear();
+                const auto skipped=std::erase_if(paths,[](const auto& path){return !nexus::librarytext::Exact(path);});
+                if(R_FAILED(links)||skipped)out+="notice\tIncomplete Direct Play file list for "+Id(g.id)+"\n";
+                for(const auto& path:paths)out+="notice\tDirect Play source "+Id(g.id)+" "+path+"\n";
             }
         }
         bool located=false;
         for(size_t i=0;i<3;++i)if(g.size_known[i]&&g.installed_bytes[i]){
             located=true;
             const std::string key="game:"+std::to_string(i)+":"+Id(g.id);
-            out+="game\t"+key+"\t"+Field(name)+"\t"+std::to_string(i)+"\t"+std::to_string(g.installed_bytes[i])+"\n";
+            out+="game\t"+key+"\t"+name+"\t"+std::to_string(i)+"\t"+std::to_string(g.installed_bytes[i])+"\n";
             if(g.id!=0x05004e584d470000ULL)offered[key]={CleanupKind::Game,static_cast<Target>(i),g.id,i==2?gen:0,0,{},name,"Requested from the connected PC."_nx};
         }
-        if(!located)out+="notice\tRegistered on HOME: "+Id(g.id)+" "+Field(name)+"\n";
+        if(!located)out+="notice\tRegistered on HOME: "+Id(g.id)+" "+name+"\n";
         R_UNLESS(out.size()<=Limit,nexus::Invalid);
     }
     for(bool usb:{false,true}){
@@ -219,11 +220,15 @@ Result PrepareConnection(ui::ProgressBox* p,u64 gen,const std::string& ticket_re
         }
         for(const auto& port:ports){
             R_TRY(p->ShouldExitResult());
-            const std::string storage=usb?"2":"0";const auto path=Field(port.nro);
-            out+="port\t"+(port.application&&!path.empty()?Id(port.application):"-")+"\t"+Field(port.name)+"\t"+storage+"\t"+path+"\n";
+            if(!nexus::librarytext::Exact(port.nro)){
+                out+="notice\tA homebrew path could not be read. Check the filename on the Switch.\n";
+                continue; // No row, artwork key or removal index for an unreadable path.
+            }
+            const std::string storage=usb?"2":"0";const auto& path=port.nro;
+            out+="port\t"+(port.application&&!path.empty()?Id(port.application):"-")+"\t"+Display(port.name)+"\t"+storage+"\t"+path+"\n";
             const auto index=std::to_string(nro_choices.size());
             char choice='0';
-            if(port.generation&&path==port.nro){
+            if(port.generation&&!path.empty()){
                 for(bool folder:{false,true}){
                     auto target=nexus::ports::NroRemovalTarget(path,folder);
                     if(target.empty())continue;
@@ -244,12 +249,12 @@ Result PrepareConnection(ui::ProgressBox* p,u64 gen,const std::string& ticket_re
     }
     out+="notice\tNRO removal options: "+nro_choices+"\n";
     TicketLibrary tickets;const auto tr=ScanTicketLibrary(p,tickets);
-    if(!tickets.detail.empty())out+="notice\t"+Field(tickets.detail)+"\n";
+    if(!tickets.detail.empty())out+="notice\t"+Display(tickets.detail)+"\n";
     if(R_FAILED(tr)){nexus::Log("pc-library-tickets",tr);out+="notice\tTicket inventory unavailable\n";}
     else for(const auto& t:tickets.tickets){
         const auto key="ticket:"+Hex(&t.item.content,16);
         const char* use=t.use==TicketUse::Unused?"unused":t.use==TicketUse::InUse?"used":"uncertain";
-        out+="ticket\t"+key+"\t"+Field(t.item.name)+"\t"+use+(t.use==TicketUse::Registered?"\tregistered\n":"\t0\n");
+        out+="ticket\t"+key+"\t"+Display(t.item.name)+"\t"+use+(t.use==TicketUse::Registered?"\tregistered\n":"\t0\n");
         if(t.use==TicketUse::Unused)offered[key]=t.item;
     }
     R_TRY(p->ShouldExitResult());R_UNLESS(out.size()<=Limit,nexus::Invalid);

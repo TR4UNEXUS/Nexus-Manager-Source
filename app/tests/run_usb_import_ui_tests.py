@@ -52,7 +52,8 @@ hats = (root / 'sphaira/source/nexus/hats.cpp').read_text()
 fixture = fixture.replace('// FIRMWARE_RECOVERY_PRODUCTION',
                           function(hats, 'bool ReadInstalledIdentity(') + '\n' + function(hats, 'bool OfferFirmwareRecovery('))
 network = (root / 'sphaira/source/nexus/network_locations.cpp').read_text()
-session = network[network.index('struct Session {'):network.index('using SessionPtr=')]
+purpose = network.index('enum class Purpose {')
+session = network[purpose:network.index('};',purpose)+2] + '\n' + network[network.index('struct Session {'):network.index('using SessionPtr=')]
 save = network[network.index('std::vector<Connection> Load()'):network.index('struct Hash {')]
 fixture = fixture.replace('// NETWORK_SESSION_PRODUCTION', session + '\n' + save)
 with tempfile.TemporaryDirectory(prefix='nexus-import-ui-') as directory:
