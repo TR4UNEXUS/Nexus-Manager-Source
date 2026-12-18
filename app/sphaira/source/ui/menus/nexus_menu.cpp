@@ -213,7 +213,9 @@ void Menu::OpenInstallSources(){
         sources.Add<SidebarEntryCallback>("Import shared USB library"_nx,[]{nexusapp::DisplaySharedUsbLibrary();},true,
             "Open Manager from HOME with the drive connected to back up its library. Import it here to add your USB games. Some games need their original permissions on this Switch."_nx);
         sources.Add<SidebarEntryBool>("Allow modified game headers"_nx,App::GetApp()->m_skip_rsa_header_fixed_key_verify,
-            "Allow rebuilt headers for installations. Network Direct Play with microSD links still requires valid headers for streamed game data."_nx);
+            "Allow rebuilt headers for installations. For network games, also turn on Verify rebuilt network games."_nx);
+        sources.Add<SidebarEntryBool>("Verify rebuilt network games"_nx,App::GetApp()->m_verify_rebuilt_network,
+            "Only for files you trust. Checks rebuilt games against their package data once before linking. Reads the full game from the server without installing it."_nx);
     });
 }
 void Menu::OpenDirectNsp(){

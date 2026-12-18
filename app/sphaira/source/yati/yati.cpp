@@ -60,6 +60,7 @@
 #include <unistd.h>
 
 #include "nexus/network_sd_read.hpp"
+#include "nexus/network_approval_io.hpp"
 namespace sphaira::yati {
 namespace {
 
@@ -81,6 +82,8 @@ struct NcaCollection : container::CollectionEntry {
     nexus::package_reference::Encoding link_encoding{nexus::package_reference::Encoding::Raw};
     bool link_layout_checked{};
     bool sampled_source{};
+    bool needs_approval{};
+    u8 source_header_hash[32]{};
     // new hash of the nca..
     u8 hash[SHA256_HASH_SIZE]{};
     u8 expected_hash[SHA256_HASH_SIZE]{};
@@ -478,7 +481,9 @@ struct Yati {
         if(R_FAILED(rc))nexus::Log("sdnet-preview-read",rc,at);
         return rc;
     }
-    Result CheckNetworkHeader(const nca::Header& header,bool existing);
+    Result CheckNetworkApprovalMode(Result signature);
+    Result SaveNetworkApproval(const NcaCollection& nca,const nexus_sdnet::Member& member,const void* encrypted);
+    Result RefreshNetworkApproval(std::span<TikCollection> tickets,NcaCollection& nca);
     Result CheckStoredNetworkHeader(const NcmContentId& id,const nexus_sdnet::Member& member);
     Result PublishNetworkSdMember(const NcaCollection& nca);
     std::string linked_package;
@@ -1557,15 +1562,23 @@ static bool StreamedNetworkType(int type) {
     return type==NcmContentType_Program || type==NcmContentType_Data;
 }
 
-Result Yati::CheckNetworkHeader(const nca::Header& header,bool existing) {
-    const auto rc=nca::VerifyFixedKey(header,false);
-    if(R_FAILED(rc)){
-        nexus::Log(existing?"sdnet-existing-launch-header":"sdnet-unsupported-launch-header",rc,header.program_id);
-        if(diagnostic)diagnostic->text=existing?
-            "This existing network link has a game header that the microSD reader cannot open. Use a compatible original package. The link was left unchanged."_nx:
-            "This game's header cannot be verified for a microSD network link. Use an original package with a valid header. No new HOME link was created."_nx;
+static_assert(nexus_sdnet::AuthHeaderBytes==sizeof(nca::Header));
+Result Yati::CheckNetworkApprovalMode(Result signature){
+    if(signature!=Result_NcaFailedNcaHeaderHashVerify)return signature;
+    if(!config.skip_rsa_header_fixed_key_verify || !App::GetApp()->m_verify_rebuilt_network.Get()){
+        if(diagnostic)diagnostic->text="This network game has a rebuilt header. If you trust it, open Install games and turn on Allow modified game headers and Verify rebuilt network games. Then link it again."_nx;
+        return signature;
     }
-    return rc;
+    // Capability only. No attached or mounted USB drive is required.
+    nexus::Client client;
+    nexus::Status status{};
+    const auto rc=client.Query(status);
+    if(R_FAILED(rc) || !(status.reserved & nexus_sdnet::ApprovedNetworkCapability)){
+        nexus::Log("sdnet-approval-firmware",R_FAILED(rc)?rc:nexus::Unavailable,status.reserved);
+        if(diagnostic)diagnostic->text="This rebuilt game needs Nexus HATS NX5.1 or later. Update HATS, restart the Switch and link the game again."_nx;
+        return nexus::Unavailable;
+    }
+    return 0;
 }
 
 Result Yati::CheckStoredNetworkHeader(const NcmContentId& id,const nexus_sdnet::Member& member){
@@ -1573,7 +1586,62 @@ Result Yati::CheckStoredNetworkHeader(const NcmContentId& id,const nexus_sdnet::
     R_TRY(ncmContentStorageReadContentIdFile(&cs,&encrypted,sizeof(encrypted),&id,0));
     R_TRY(nca::DecryptHeader(&encrypted,keys,header));
     R_UNLESS(header.IsValid() && header.size==member.size,nexus::Invalid);
-    return CheckNetworkHeader(header,true);
+    const auto rc=nca::VerifyFixedKey(header,false);
+    if(R_SUCCEEDED(rc))return 0;
+    R_TRY(CheckNetworkApprovalMode(rc));
+    u8 hash[32];
+    sha256CalculateHash(hash,&encrypted,sizeof(encrypted));
+    if(nexus::sdnet::ReadApproval(member,hash))return 0;
+    if(diagnostic)diagnostic->text="Choose the original network folder again to verify the base game and all linked updates and DLC together."_nx;
+    return rc;
+}
+
+Result Yati::SaveNetworkApproval(const NcaCollection& nca,const nexus_sdnet::Member& member,const void* encrypted){
+    if(!nca.needs_approval)return 0;
+    u8 hash[32];
+    sha256CalculateHash(hash,encrypted,nexus_sdnet::AuthHeaderBytes);
+    R_UNLESS(nca.has_expected_hash && !std::memcmp(hash,nca.source_header_hash,32),Result_YatiInvalidNcaSha256);
+    if(!nexus::sdnet::SaveApproval(member,hash,nca.source_digest,nca.expected_hash)){
+        if(diagnostic)diagnostic->text="Could not save the verification record on microSD. Check the card and link the folder again."_nx;
+        return nexus::Invalid;
+    }
+    nexus::Log("sdnet-approved-header",0,member.size);
+    return 0;
+}
+
+// Repair only a matching existing SD marker, never replace a native install,
+// a different NAS path, or a newer game with an older selected package.
+Result Yati::RefreshNetworkApproval(std::span<TikCollection> tickets,NcaCollection& nca){
+    if(!StreamedNetworkType(nca.type))return 0;
+    bool has{};
+    R_TRY(ncmContentStorageHas(&cs,&has,&nca.content_id));
+    if(!has)return 0;
+    s64 bytes{};
+    R_TRY(ncmContentStorageGetSizeFromContentId(&cs,&bytes,&nca.content_id));
+    if(bytes!=nexus_sdnet::FileBytes)return 0;
+    nexus_sdnet::Member stored{},requested{};
+    R_TRY(ncmContentStorageReadContentIdFile(&cs,&stored,sizeof(stored),&nca.content_id,nexus_sdnet::HeaderBytes));
+    R_UNLESS(nca.has_expected_hash && nca.offset>=0 &&
+             nexus_sdnet::Make(requested,linked_package.c_str(),&nca.content_id,linked_package_size,nca.offset,nca.expected_size) &&
+             !std::memcmp(&stored,&requested,sizeof(stored)),nexus::Invalid);
+    nca::Header encrypted{},header{};
+    R_TRY(ncmContentStorageReadContentIdFile(&cs,&encrypted,sizeof(encrypted),&nca.content_id,0));
+    R_TRY(nca::DecryptHeader(&encrypted,keys,header));
+    R_UNLESS(header.IsValid() && header.size==stored.size,nexus::Invalid);
+    const auto signature=nca::VerifyFixedKey(header,false);
+    if(R_SUCCEEDED(signature))return 0;
+    R_TRY(CheckNetworkApprovalMode(signature));
+    u8 hash[32];sha256CalculateHash(hash,&encrypted,sizeof(encrypted));
+    if(nexus::sdnet::ReadApproval(stored,hash,nca.expected_hash)){
+        nca::Header remote{};
+        R_TRY(nexus::sdnet::Read(stored,0,&remote,sizeof(remote)));
+        R_UNLESS(!std::memcmp(&remote,&encrypted,sizeof(remote)),Result_YatiInvalidNcaSha256);
+        nexus::Log("sdnet-approval-reused",0,stored.size);
+        return 0;
+    }
+    R_TRY(VerifyPackageMember(tickets,nca));
+    R_UNLESS(nca.needs_approval,Result_YatiInvalidNcaSha256);
+    return SaveNetworkApproval(nca,stored,&encrypted);
 }
 
 Result Yati::VerifyPackageMember(std::span<TikCollection> tickets,NcaCollection& nca) {
@@ -1594,9 +1662,17 @@ Result Yati::VerifyPackageMember(std::span<TikCollection> tickets,NcaCollection&
     R_UNLESS(!network_sd_links || !block,nexus::Invalid);
     bool raw_quick=quick_link && !block;
     if(network_sd_links && StreamedNetworkType(nca.type)){
-        // Fail before a multi-gigabyte digest or any HOME registration. A
-        // matching content hash cannot change the reader's launch decision.
-        R_TRY(CheckNetworkHeader(nca.header,false));
+        const auto signature=nca::VerifyFixedKey(nca.header,false);
+        if(R_FAILED(signature)){
+            R_TRY(CheckNetworkApprovalMode(signature));
+            R_UNLESS(nca.has_expected_hash && nexusapp::HeaderType(nca.type,nca.header.content_type) &&
+                     !std::memcmp(nca.expected_hash,&nca.content_id,sizeof(nca.content_id)),nexus::Invalid);
+            nca.needs_approval=true;
+            raw_quick=false;
+            sha256CalculateHash(nca.source_header_hash,&encrypted,sizeof(encrypted));
+            nexus::Log("sdnet-checking-rebuilt",0,nca.header.size);
+            pbox->NewTransfer("Verifying rebuilt network game"_nx);
+        }
     }else if(!raw_quick || network_sd_links) {
         const auto signature=nca::VerifyFixedKey(nca.header,false);
         if(R_FAILED(signature)){
@@ -1650,6 +1726,8 @@ Result Yati::VerifyPackageMember(std::span<TikCollection> tickets,NcaCollection&
             nexus::Log("link-package-read",rc,offset);
         }
         R_TRY(rc);
+        if(nca.needs_approval && !offset)
+            R_UNLESS(count>=sizeof(encrypted) && !std::memcmp(buffer.data(),&encrypted,sizeof(encrypted)),Result_YatiInvalidNcaSha256);
         sha256ContextUpdate(&hash,buffer.data(),count);offset+=count;
         pbox->AddTransferBytes(count);pbox->UpdateTransfer(offset,nca.header.size);
     }
@@ -1672,7 +1750,13 @@ Result Yati::PublishNetworkSdMember(const NcaCollection& nca) {
         R_UNLESS(size>=0 && u64(size)==length,nexus::Invalid);
         if(stream){
             nexus_sdnet::Member old{};R_TRY(trace("sdnet-existing-member-read",ncmContentStorageReadContentIdFile(&cs,&old,sizeof(old),&nca.content_id,nexus_sdnet::HeaderBytes),nca.type));
-            R_UNLESS(std::memcmp(&m,&old,sizeof(m))==0,nexus::Invalid);return 0;
+            R_UNLESS(std::memcmp(&m,&old,sizeof(m))==0,nexus::Invalid);
+            if(nca.needs_approval){
+                nca::Header stored{};
+                R_TRY(ncmContentStorageReadContentIdFile(&cs,&stored,sizeof(stored),&nca.content_id,0));
+                R_TRY(SaveNetworkApproval(nca,m,&stored));
+            }
+            return 0;
         }
         std::vector<u8> bytes(128*1024);Sha256Context hash;sha256ContextCreate(&hash);
         for(u64 pos=0;pos<length;){
@@ -1691,6 +1775,7 @@ Result Yati::PublishNetworkSdMember(const NcaCollection& nca) {
     if(stream){
         std::vector<u8> header(nexus_sdnet::HeaderBytes);
         R_TRY(trace("sdnet-read-stream-header",nexus::sdnet::Read(m,0,header.data(),std::min<u64>(header.size(),m.size)),nca.type));
+        R_TRY(SaveNetworkApproval(nca,m,header.data()));
         R_TRY(trace("sdnet-write-stream-header",ncmContentStorageWritePlaceHolder(&cs,&ph,0,header.data(),header.size()),nca.type));
         R_TRY(trace("sdnet-write-stream-member",ncmContentStorageWritePlaceHolder(&cs,&ph,nexus_sdnet::HeaderBytes,&m,sizeof(m)),nca.type));
     }else{
@@ -2682,6 +2767,12 @@ Result ApplyLinkedFamily(Yati& yati,const std::vector<LinkedPackageSource>& pack
                 if(memcmp(&meta_id,&row.content_id,sizeof(meta_id))) {
                     if(yati.diagnostic)yati.diagnostic->text="This version is already registered with different metadata. The existing game was kept."_nx;
                     return nexus::Invalid;
+                }
+                if(yati.network_sd_links && App::GetApp()->m_verify_rebuilt_network.Get()){
+                    for(auto& nca:row.ncas){
+                        R_TRY(pbox->ShouldExitResult());
+                        R_TRY(trace("sdnet-refresh-approval",yati.RefreshNetworkApproval(tickets,nca),row.key.id));
+                    }
                 }
                 skip=true;
                 break;

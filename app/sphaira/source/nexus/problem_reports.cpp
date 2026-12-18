@@ -47,7 +47,7 @@ void ObserveEnvironment(){
 }
 void ObserveModules(support::Storage& s){
     hats::Identity identity;
-    if(hats::ReadIdentity(ReadText(s,hats::IdentityPath,4096),identity)){
+    if(hats::ReadIdentity(ReadText(s,hats::IdentityPath,16384),identity)){
         Log("report-hats-sequence",0,identity.sequence);Log("report-hats-edition",0,hats::EditionCode(identity.edition));
     }
     std::vector<std::string> names;if(R_FAILED(s.List("/atmosphere/contents",names)))return;

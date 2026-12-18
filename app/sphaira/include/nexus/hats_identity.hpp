@@ -15,6 +15,13 @@ inline unsigned Sequence(std::string_view text) {
     if(text.starts_with('v')||text.starts_with('V'))text.remove_prefix(1);
     if(!text.starts_with("NX")&&!text.starts_with("nx"))return 0;
     text.remove_prefix(2);
+    // A point release shares the library format of its major release.
+    if(const auto dot=text.find('.');dot!=std::string_view::npos) {
+        const auto minor=text.substr(dot+1);
+        if(minor.empty()||minor.size()>3||minor.front()=='0'||
+           minor.find_first_not_of("0123456789")!=std::string_view::npos)return 0;
+        text=text.substr(0,dot);
+    }
     if(text.empty()||text.size()>7||text.front()=='0')return 0;
     unsigned value{};const auto [end,ec]=std::from_chars(text.data(),text.data()+text.size(),value);
     return ec==std::errc{}&&end==text.data()+text.size()?value:0;
@@ -30,7 +37,7 @@ inline constexpr bool PcLibrarySequence(unsigned sequence) {
     return sequence >= 1 && sequence <= 5;
 }
 inline bool ReadIdentity(std::string_view json,Identity& out) {
-    out={};if(json.empty()||json.size()>4096)return false;
+    out={};if(json.empty()||json.size()>16384)return false;
     auto* doc=yyjson_read(json.data(),json.size(),0);if(!doc)return false;
     struct Cleanup{yyjson_doc* doc;~Cleanup(){yyjson_doc_free(doc);}} cleanup{doc};
     auto* root=yyjson_doc_get_root(doc);if(!yyjson_is_obj(root))return false;
@@ -48,7 +55,7 @@ inline bool ReadIdentity(std::string_view json,Identity& out) {
     const auto number=Sequence(id.version);
     if(!yyjson_is_uint(schema)||yyjson_get_uint(schema)!=1||text("product")!="Nexus HATS"||
        !yyjson_is_uint(sequence)||!number||yyjson_get_uint(sequence)!=number||
-       id.version!="NX"+std::to_string(number)||id.tag!="vNX"+std::to_string(number)||
+       !id.version.starts_with("NX")||id.tag!="v"+id.version||
        !EditionCode(id.edition)||!sphaira::ui::menu::hats::ParseAppVersion(id.atmosphere))return false;
     id.sequence=number;out=std::move(id);return true;
 }
@@ -56,5 +63,9 @@ inline bool MatchesPack(const Identity& id,std::string_view tag,std::string_view
     return id.sequence&&id.tag==tag&&core::Lower(std::string(filename))==
         "nexus-"+core::Lower(id.version)+"-"+id.edition+".zip";
 }
-inline std::string ReleaseLabel(std::string_view tag){const auto n=Sequence(tag);return n?"NX"+std::to_string(n):std::string(tag);}
+inline std::string ReleaseLabel(std::string_view tag) {
+    if(!Sequence(tag))return std::string(tag);
+    if(tag.starts_with('v')||tag.starts_with('V'))tag.remove_prefix(1);
+    return "NX"+std::string(tag.substr(2));
+}
 }

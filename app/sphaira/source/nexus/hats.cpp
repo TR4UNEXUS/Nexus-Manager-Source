@@ -12,7 +12,7 @@ namespace {
 bool ReadInstalledIdentity(Identity& identity) {
     support::Storage sd;
     support::Bytes bytes;
-    return R_SUCCEEDED(sd.Open()) && R_SUCCEEDED(sd.Read(IdentityPath, 4096, bytes)) &&
+    return R_SUCCEEDED(sd.Open()) && R_SUCCEEDED(sd.Read(IdentityPath, 16384, bytes)) &&
         !bytes.empty() && ReadIdentity({reinterpret_cast<const char*>(bytes.data()), bytes.size()}, identity);
 }
 }

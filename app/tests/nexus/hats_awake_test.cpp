@@ -35,6 +35,12 @@ int main(int argc,char** argv){
     assert(!MatchesPack(id,"vNX1","Nexus-NX1-Standard-No-HOC.zip"));
     auto dup=identity;dup.insert(1,"\"sequence\":2,");assert(!ReadIdentity(dup,id));
     for(const char* bad:{"NX0","NX01","nx-1","NX1x","v1.12.2-NX1","NX99999999","NX1\n"})assert(!Sequence(bad));
+    const auto point=R"({"schema":1,"product":"Nexus HATS","sequence":5,"version":"NX5.1","release_tag":"vNX5.1","atmosphere":"1.12.3","edition":"standard-hoc"})";
+    Identity pointId;
+    assert(ReadIdentity(point,pointId)&&PcLibrarySequence(pointId.sequence));
+    assert(ReleaseLabel(pointId.tag)=="NX5.1"&&MatchesPack(pointId,"vNX5.1","Nexus-NX5.1-Standard-HOC.zip"));
+    assert(!MatchesPack(pointId,"vNX5","Nexus-NX5-Standard-HOC.zip"));
+    for(const auto bad:{"NX5.","NX5.0","NX5.01","NX5.1.0","NX5.1a","NX5.1000"})assert(!Sequence(bad));
     assert(Sequence("vNX10")==10&&Sequence("NX2")==2);
     for(const auto& edition:{"standard-no-hoc","standard-hoc","nexus-themed-hoc"}){
         auto text=identity;const auto at=text.find("standard-hoc");text.replace(at,12,edition);
