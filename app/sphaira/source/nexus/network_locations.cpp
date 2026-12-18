@@ -587,7 +587,7 @@ void Browse(SessionPtr session,const std::string& path,BrowserState browser){
             else if(nexus::package::Supported(item.path))PickPackage(session,item);else Destination(session,item.path,"/");
         },!item.directory&&nexus::package::Supported(item.path)?item.path:std::string{},item.size});
         std::function<void()> back;if(path!=nexus::network::StartFolder(session->connection))back=[=]{if(auto state=weak.lock())Browse(session,Parent(path),state);};
-        std::string help=(session->purpose==Purpose::Install)?"Mark up to 64 NSP, NSZ, XCI or XCZ files across folders, then choose Install selected. A selects one file."_nx:"Select a game package to install, or another file to copy to USB. Mark packages to install together."_nx;
+        std::string help=(session->purpose==Purpose::Install)?"A opens options. X installs the highlighted file. Mark up to 64 files with Y to install them together."_nx:"Select a game package to install, or another file to copy to USB. Mark packages to install together."_nx;
         if(*skipped)help+=" "+std::to_string(*skipped)+" unsupported items hidden."_nx;
         browser->Replace((session->purpose==Purpose::Install)?"Install Games / Browse "_nx+session->protocol:"File manager / "_nx+session->protocol,session->name+":"+path,std::move(rows),help,
             (session->purpose==Purpose::Install)?"No supported game files in this folder"_nx:"This folder is empty"_nx,std::move(back),[=]{if(auto state=weak.lock())Browse(session,path,state);},

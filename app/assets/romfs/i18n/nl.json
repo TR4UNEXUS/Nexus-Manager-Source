@@ -1678,7 +1678,7 @@
   "Manager will verify the files, install any required original tickets and add the games to HOME.": "Manager zal de bestanden controleren, alle vereiste originele tickets installeren en de spellen toevoegen aan HOME.",
   "Manual": "Handmatig",
   "Mark file": "Markeer bestand",
-  "Mark up to 64 NSP, NSZ, XCI or XCZ files across folders, then choose Install selected. A selects one file.": "Markeer maximaal 64 NSP-, NSZ-, XCI- of XCZ-bestanden in mappen en kies vervolgens Installeren geselecteerd. A selecteert één bestand.",
+  "A opens options. X installs the highlighted file. Mark up to 64 files with Y to install them together.": "A opent de opties. X installeert het gemarkeerde bestand. Selecteer met Y tot 64 bestanden om samen te installeren.",
   "Measuring speed...": "Snelheid meten...",
   "Menu": "Menukaart",
   "Menu Options": "Menu-opties",
@@ -2653,7 +2653,7 @@
   "System memory": "Systeemgeheugen",
   "System memory %.1f GB": "Systeemgeheugen %.1f GB",
   "TO ": "AAN ",
-  "Technical details: config/nexusmanager/log.txt": "Technische details: config/nexusmanager/log.txt",
+  "Technical details: switch/nexusmanager/nexus.log": "Technische details: switch/nexusmanager/nexus.log",
   "Temporary": "Tijdelijk",
   "Temporary install package removed: ": "Tijdelijk installatiepakket verwijderd: ",
   "Temporary package kept: installation failed, stopped or skipped content.": "Tijdelijk pakket bewaard: installatie mislukt, inhoud gestopt of overgeslagen.",
@@ -3373,5 +3373,6 @@
   "This NSP is larger than the FAT32 file limit. Use an exFAT USB drive.": "Dit NSP-bestand is te groot voor FAT32. Gebruik een USB-schijf met exFAT.",
   "Could not convert this package to NSP. The original was kept.": "Dit pakket kon niet worden omgezet naar NSP. Het origineel is behouden.",
   "This compressed member needs an NSP before it can be linked. Select the original NSZ or XCZ package to convert it.": "Dit gecomprimeerde onderdeel moet in een NSP staan om te worden gekoppeld. Selecteer het oorspronkelijke NSZ- of XCZ-pakket om het om te zetten.",
-  "The converted NSP stays in the game folder. Keep any originals used by older links.": "Het omgezette NSP-bestand blijft in de spelmap. Bewaar de originele bestanden die oudere koppelingen gebruiken."
+  "The converted NSP stays in the game folder. Keep any originals used by older links.": "Het omgezette NSP-bestand blijft in de spelmap. Bewaar de originele bestanden die oudere koppelingen gebruiken.",
+  "Direct Play can now link games when an old HOME icon is left behind. Network folders show when game files are being checked. Use A for options, Y to select files and X to review an install.": "Direct Play kan games koppelen als er nog een oud HOME-pictogram staat. Netwerkmappen tonen wanneer bestanden worden gecontroleerd. Druk op A voor opties, Y om bestanden te kiezen en X om de installatie te bekijken."
 }

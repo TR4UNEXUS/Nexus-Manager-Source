@@ -195,6 +195,7 @@ public:
 void Browse(SessionPtr,const std::string&,BrowserState state={});
 void Locations(const std::string&,Purpose);
 void ScanDirectFolder(SessionPtr,const std::string&){assert(false);}
+void OfferNasConversion(SessionPtr,const Entry&){assert(false && "An install must not start NAS conversion");}
 void Destination(SessionPtr,const std::string&,const std::string&,size_t=0){++state::copies;}
 // FUNCTIONS_PRODUCTION
 }

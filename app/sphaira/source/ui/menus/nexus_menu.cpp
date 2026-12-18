@@ -213,7 +213,7 @@ void Menu::OpenInstallSources(){
         sources.Add<SidebarEntryCallback>("Import shared USB library"_nx,[]{nexusapp::DisplaySharedUsbLibrary();},true,
             "Open Manager from HOME with the drive connected to back up its library. Import it here to add your USB games. Some games need their original permissions on this Switch."_nx);
         sources.Add<SidebarEntryBool>("Allow modified game headers"_nx,App::GetApp()->m_skip_rsa_header_fixed_key_verify,
-            "Allow rebuilt headers for installs and for network games linked through microSD. Manager checks the game data when it accepts a rebuilt header for a microSD link."_nx);
+            "Allow rebuilt headers for installations. Network Direct Play with microSD links still requires valid headers for streamed game data."_nx);
     });
 }
 void Menu::OpenDirectNsp(){
@@ -888,7 +888,7 @@ static bool ShowManagerChanges(bool automatic){
         if(std::string_view(seen)==nexus::updates::Version)return false;
     }
     const auto text=std::string("What’s new in Nexus Manager "_nx)+nexus::updates::Version+"\n\n"+
-        "In Direct Play and Network drives, press B to go back. At the folder you saved, B returns to the menu. Press Minus to close the browser from a deeper folder."_nx;
+        "Direct Play can now link games when an old HOME icon is left behind. Network folders show when game files are being checked. Use A for options, Y to select files and X to review an install."_nx;
     PushIdleNotice(text,"Close"_nx,[](auto){ini_puts("updates","seen",nexus::updates::Version,settings);});
     return true;
 }

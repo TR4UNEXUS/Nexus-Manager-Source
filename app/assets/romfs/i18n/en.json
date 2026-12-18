@@ -1678,7 +1678,7 @@
   "Manager will verify the files, install any required original tickets and add the games to HOME.": "Manager will verify the files, install any required original tickets and add the games to HOME.",
   "Manual": "Manual",
   "Mark file": "Mark file",
-  "Mark up to 64 NSP, NSZ, XCI or XCZ files across folders, then choose Install selected. A selects one file.": "Mark up to 64 NSP, NSZ, XCI or XCZ files across folders, then choose Install selected. A selects one file.",
+  "A opens options. X installs the highlighted file. Mark up to 64 files with Y to install them together.": "A opens options. X installs the highlighted file. Mark up to 64 files with Y to install them together.",
   "Measuring speed...": "Measuring speed...",
   "Menu": "Menu",
   "Menu Options": "Menu Options",
@@ -2653,7 +2653,7 @@
   "System memory": "System memory",
   "System memory %.1f GB": "System memory %.1f GB",
   "TO ": "TO ",
-  "Technical details: config/nexusmanager/log.txt": "Technical details: config/nexusmanager/log.txt",
+  "Technical details: switch/nexusmanager/nexus.log": "Technical details: switch/nexusmanager/nexus.log",
   "Temporary": "Temporary",
   "Temporary install package removed: ": "Temporary install package removed: ",
   "Temporary package kept: installation failed, stopped or skipped content.": "Temporary package kept: installation failed, stopped or skipped content.",
@@ -3373,5 +3373,6 @@
   "This NSP is larger than the FAT32 file limit. Use an exFAT USB drive.": "This NSP is larger than the FAT32 file limit. Use an exFAT USB drive.",
   "Could not convert this package to NSP. The original was kept.": "Could not convert this package to NSP. The original was kept.",
   "This compressed member needs an NSP before it can be linked. Select the original NSZ or XCZ package to convert it.": "This compressed member needs an NSP before it can be linked. Select the original NSZ or XCZ package to convert it.",
-  "The converted NSP stays in the game folder. Keep any originals used by older links.": "The converted NSP stays in the game folder. Keep any originals used by older links."
+  "The converted NSP stays in the game folder. Keep any originals used by older links.": "The converted NSP stays in the game folder. Keep any originals used by older links.",
+  "Direct Play can now link games when an old HOME icon is left behind. Network folders show when game files are being checked. Use A for options, Y to select files and X to review an install.": "Direct Play can now link games when an old HOME icon is left behind. Network folders show when game files are being checked. Use A for options, Y to select files and X to review an install."
 }

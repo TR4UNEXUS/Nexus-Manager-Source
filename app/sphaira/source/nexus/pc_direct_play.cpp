@@ -80,7 +80,7 @@ Result LocalLinkedSourcePaths(u64 family,std::set<std::string>& paths){
         char buf[256];auto* f=fopen((dir+"/"+leaf).c_str(),"rb");R_UNLESS(f,nexus::Unavailable);
         auto n=fread(buf,1,sizeof(buf),f);const bool ok=!ferror(f);fclose(f);if(!ok||!n||n>=sizeof(buf))continue;
         std::string path(buf,n);if(nexus::directplay::SafePath(path))paths.insert(path);
-        R_UNLESS(paths.size()<=1024,nexus::Invalid);
+        R_UNLESS(paths.size()<=nexus::directplay::MaxPackages,nexus::Invalid);
     }}else if(errno!=ENOENT)return nexus::Unavailable;
     return 0;
 }

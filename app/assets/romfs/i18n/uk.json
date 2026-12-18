@@ -1678,7 +1678,7 @@
   "Manager will verify the files, install any required original tickets and add the games to HOME.": "Менеджер перевірить файли, встановіть будь-які необхідні оригінальні квитки і додайте ігри до HOME.",
   "Manual": "Інструкція",
   "Mark file": "Позначити файл",
-  "Mark up to 64 NSP, NSZ, XCI or XCZ files across folders, then choose Install selected. A selects one file.": "Позначте до 64 файлів NSP, NSZ, XCI або XCZ у папках, а потім виберіть «Установити вибране». A вибирає один файл.",
+  "A opens options. X installs the highlighted file. Mark up to 64 files with Y to install them together.": "A відкриває параметри. X встановлює виділений файл. Позначте до 64 файлів кнопкою Y, щоб встановити їх разом.",
   "Measuring speed...": "Вимірювання швидкості...",
   "Menu": "Меню",
   "Menu Options": "Опції меню",
@@ -2653,7 +2653,7 @@
   "System memory": "NAND",
   "System memory %.1f GB": "Пам'ять консолі %.1f GB",
   "TO ": "ДО ",
-  "Technical details: config/nexusmanager/log.txt": "Технічні деталі: config/nexusmanager/log.txt",
+  "Technical details: switch/nexusmanager/nexus.log": "Технічні деталі: switch/nexusmanager/nexus.log",
   "Temporary": "Тимчасовий",
   "Temporary install package removed: ": "Тимчасовий інсталяційний пакет видалено: ",
   "Temporary package kept: installation failed, stopped or skipped content.": "Тимчасовий пакет збережено: не вдалося встановити, зупинено або пропущено вміст.",
@@ -3373,5 +3373,6 @@
   "This NSP is larger than the FAT32 file limit. Use an exFAT USB drive.": "Розмір NSP перевищує обмеження FAT32. Використовуйте USB-носій з exFAT.",
   "Could not convert this package to NSP. The original was kept.": "Не вдалося перетворити пакет на NSP. Вихідний файл збережено.",
   "This compressed member needs an NSP before it can be linked. Select the original NSZ or XCZ package to convert it.": "Для прив’язки цього стисненого вмісту потрібен NSP. Виберіть вихідний пакет NSZ або XCZ для перетворення.",
-  "The converted NSP stays in the game folder. Keep any originals used by older links.": "Створений NSP залишається в папці гри. Збережіть оригінали, які ще використовують раніше прив’язані ігри."
+  "The converted NSP stays in the game folder. Keep any originals used by older links.": "Створений NSP залишається в папці гри. Збережіть оригінали, які ще використовують раніше прив’язані ігри.",
+  "Direct Play can now link games when an old HOME icon is left behind. Network folders show when game files are being checked. Use A for options, Y to select files and X to review an install.": "Direct Play дозволяє прив’язати гру, навіть якщо в HOME залишився старий значок. У мережевих папках видно перевірку файлів. A відкриває параметри, Y вибирає файли, X показує підтвердження встановлення."
 }

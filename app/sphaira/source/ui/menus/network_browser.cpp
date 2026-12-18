@@ -29,7 +29,9 @@ Browser::Browser(std::shared_ptr<nexus::network::browser::Model> state):MenuBase
     SetAction(Button::RIGHT,Action{[this]{model->Move(true,nexus::network::browser::PageSize);}});
 }
 void Browser::SetupActions(){
-    SetAction(Button::A,Action{model->rows.empty()?"Select"_nx:model->rows[model->selected].kind==nexus::network::browser::Kind::Folder?"Open folder"_nx:"Select"_nx,[this]{model->Activate();}});
+    const auto open_hint=model->install_selected && model->CanInstallCurrent()?"Options"_nx:
+        model->selected<model->rows.size() && model->rows[model->selected].kind==nexus::network::browser::Kind::Folder?"Open folder"_nx:"Select"_nx;
+    SetAction(Button::A,Action{open_hint,[this]{model->Activate();}});
     SetAction(Button::B,Action{model->back?"Parent folder"_nx:"Back"_nx,[this]{
         if(model->RestoreParent())return;
         auto back=model->back;
@@ -41,7 +43,9 @@ void Browser::SetupActions(){
         if(model->selected<model->rows.size()&&!model->rows[model->selected].selection_path.empty())
             SetAction(Button::Y,Action{model->IsMarked(model->rows[model->selected])?"Unmark"_nx:model->marked.size()>=nexus::network::browser::MaxSelection?"64 file limit"_nx:"Mark file"_nx,[this]{model->Toggle();}});
         else RemoveAction(Button::Y);
-        SetAction(Button::X,Action{"Install selected"_nx,[this]{model->InstallSelected();}});
+        if(!model->marked.empty() || model->CanInstallCurrent())
+            SetAction(Button::X,Action{model->marked.empty()?"Install"_nx:"Install selected"_nx,[this]{model->InstallSelected();}});
+        else RemoveAction(Button::X);
         SetAction(Button::R,Action{"Refresh"_nx,[this]{auto refresh=model->refresh;if(refresh)refresh();}});
     }else{
         RemoveAction(Button::R);

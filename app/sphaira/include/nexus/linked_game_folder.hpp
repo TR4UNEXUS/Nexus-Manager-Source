@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "nexus/batch.hpp"
+#include "nexus/direct_play_limits.hpp"
 #include "nexus/file_manager_core.hpp"
 
 namespace nexus::linked_folder {
@@ -37,7 +38,7 @@ inline std::string LinkPath(std::string path) {
     if(kind==package::Kind::Nsz || kind==package::Kind::Xcz)path.replace(path.size()-4,4,kind==package::Kind::Xcz?".xci":".nsp");
     return path;
 }
-inline constexpr size_t MaxSourcePaths=3*batch::MaxPackages;
+inline constexpr size_t MaxSourcePaths=3*directplay::MaxPackages;
 enum class FolderSource { Usb, Network };
 // FAT32/exFAT expose only files and directories. Never traverse outside the selected
 // game or follow unrecognised directory types. Publish the selection after a full scan.
@@ -73,7 +74,7 @@ std::uint32_t Collect(const std::string& folder,std::vector<std::string>& paths,
                 dirs.push_back({path,current.depth+1});
             } else {
                 destinations.insert(files::Fold(LinkPath(path)));
-                if(!entry.size || found.size()>=MaxSourcePaths || destinations.size()>batch::MaxPackages)return invalid;
+                if(!entry.size || found.size()>=MaxSourcePaths || destinations.size()>directplay::MaxPackages)return invalid;
                 found.push_back(path);
             }
         }

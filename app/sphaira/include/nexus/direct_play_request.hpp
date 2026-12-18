@@ -1,4 +1,5 @@
 #pragma once
+#include "nexus/direct_play_limits.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
@@ -9,7 +10,7 @@
 
 namespace nexus::directplay {
 constexpr size_t HeaderSize = 6 + 17 + 33;
-constexpr size_t MaxBytes = HeaderSize + 256 + 256 * (20 + 1 + 255 + 1);
+constexpr size_t MaxBytes = HeaderSize + 256 + MaxPackages * (20 + 1 + 255 + 1);
 struct File { uint64_t size; std::string path; };
 struct Request { std::string folder; std::vector<File> files; };
 
@@ -46,7 +47,7 @@ inline bool Parse(std::string_view data,std::string_view family,Request& output)
     std::set<std::string> seen;
     while(!data.empty()) {
         std::string_view row;
-        if(!line(row) || result.files.size()>=256) return false;
+        if(!line(row) || result.files.size()>=MaxPackages) return false;
         auto tab=row.find('\t'); if(tab==row.npos) return false;
         uint64_t size{};
         const auto [end,error]=std::from_chars(row.data(),row.data()+tab,size);

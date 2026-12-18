@@ -153,7 +153,7 @@ Result ReadAutomaticLibrary(u64 gen,nexus::sharedlibrary::Games& games,size_t& d
             R_TRY(found);
             if (!info.directory && info.size) dest.paths.insert(path);
         }
-        R_UNLESS(dest.paths.size()<=256 && games.size()<=16384,nexus::Invalid);
+        R_UNLESS(dest.paths.size()<=nexus::directplay::MaxPackages && games.size()<=16384,nexus::Invalid);
     }
     return usb.Check(gen);
 }

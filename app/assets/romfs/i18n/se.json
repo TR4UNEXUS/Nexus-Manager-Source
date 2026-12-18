@@ -1678,7 +1678,7 @@
   "Manager will verify the files, install any required original tickets and add the games to HOME.": "Manager kommer att verifiera filerna, installera alla nödvändiga originalbiljetter och lägga till spelen till HOME.",
   "Manual": "Manuell",
   "Mark file": "Markera filen",
-  "Mark up to 64 NSP, NSZ, XCI or XCZ files across folders, then choose Install selected. A selects one file.": "Markera upp till 64 NSP, NSZ, XCI eller XCZ filer över mappar och välj sedan Installera vald. A väljer en fil.",
+  "A opens options. X installs the highlighted file. Mark up to 64 files with Y to install them together.": "A öppnar alternativen. X installerar filen vid markören. Markera upp till 64 filer med Y för att installera dem tillsammans.",
   "Measuring speed...": "Mäter hastighet...",
   "Menu": "Meny",
   "Menu Options": "Menyalternativ",
@@ -2653,7 +2653,7 @@
   "System memory": "Systemminne",
   "System memory %.1f GB": "Systemminne %.1f GB",
   "TO ": "TILL ",
-  "Technical details: config/nexusmanager/log.txt": "Tekniska detaljer: config/nexusmanager/log.txt",
+  "Technical details: switch/nexusmanager/nexus.log": "Tekniska detaljer: switch/nexusmanager/nexus.log",
   "Temporary": "Tillfälligt",
   "Temporary install package removed: ": "Tillfälligt installationspaket borttaget: ",
   "Temporary package kept: installation failed, stopped or skipped content.": "Tillfälligt paket bevarat: installationen misslyckades, stoppades eller innehållet hoppades över.",
@@ -3373,5 +3373,6 @@
   "This NSP is larger than the FAT32 file limit. Use an exFAT USB drive.": "NSP-filen är för stor för FAT32. Använd en USB-enhet med exFAT.",
   "Could not convert this package to NSP. The original was kept.": "Paketet kunde inte konverteras till NSP. Originalet har behållits.",
   "This compressed member needs an NSP before it can be linked. Select the original NSZ or XCZ package to convert it.": "Det komprimerade innehållet måste ligga i en NSP-fil för att kunna länkas. Välj det ursprungliga NSZ- eller XCZ-paketet för att konvertera det.",
-  "The converted NSP stays in the game folder. Keep any originals used by older links.": "Den konverterade NSP-filen ligger kvar i spelmappen. Behåll original som används av äldre länkar."
+  "The converted NSP stays in the game folder. Keep any originals used by older links.": "Den konverterade NSP-filen ligger kvar i spelmappen. Behåll original som används av äldre länkar.",
+  "Direct Play can now link games when an old HOME icon is left behind. Network folders show when game files are being checked. Use A for options, Y to select files and X to review an install.": "Direct Play kan länka spel även om en gammal ikon finns kvar på HOME. Nätverksmappar visar när filer kontrolleras. Tryck på A för alternativ, Y för att välja filer och X för att granska installationen."
 }

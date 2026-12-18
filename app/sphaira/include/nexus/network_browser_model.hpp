@@ -77,7 +77,19 @@ public:
         else {if(marked.size()>=MaxSelection)return false;marked.push_back({row.selection_path,row.selection_size});}
         ++revision;return true;
     }
-    void InstallSelected(){auto callback=install_selected;auto files=marked;if(callback&&!files.empty())callback(std::move(files));}
+    bool CanInstallCurrent() const {
+        return selected<rows.size() && rows[selected].kind==Kind::File && !rows[selected].selection_path.empty();
+    }
+    void InstallSelected(){
+        auto callback=install_selected;
+        if(!callback)return;
+        auto files=marked;
+        if(files.empty() && CanInstallCurrent()){
+            const auto& row=rows[selected];
+            files.push_back({row.selection_path,row.selection_size});
+        }
+        if(!files.empty())callback(std::move(files));
+    }
     void RemoveSelected(const std::vector<std::string>& completed){
         std::erase_if(marked,[&](const auto& item){return std::find(completed.begin(),completed.end(),item.path)!=completed.end();});++revision;
     }

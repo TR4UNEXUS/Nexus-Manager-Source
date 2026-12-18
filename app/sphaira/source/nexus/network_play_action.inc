@@ -119,6 +119,10 @@ Result PrepareNetworkPart(CopyIO& io,nexus::Client& usb,u64 generation,Service& 
 }
 
 Result LinkRemoteParts(SessionPtr session,CopyIO& io,ProgressBox* p,const std::vector<Entry>& parts,u64 expected_app,std::string& detail,bool sd_links=false){
+    if(parts.size()>nexus::directplay::MaxPackages){
+        detail="Too many files for one game. Direct Play supports up to "_nx+std::to_string(nexus::directplay::MaxPackages)+" packages, including the base, update and DLC."_nx;
+        return nexus::Invalid;
+    }
     const auto& c=session->connection;
     detail="The Network Direct Play firmware and network reader must both be running."_nx;
     const auto name=smEncodeName("nx:nplay");

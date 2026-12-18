@@ -1678,7 +1678,7 @@
   "Manager will verify the files, install any required original tickets and add the games to HOME.": "Der Manager überprüft die Dateien, installiert alle erforderlichen Originaltickets und fügt die Spiele zu HOME hinzu.",
   "Manual": "Handbuch",
   "Mark file": "Markierungsdatei",
-  "Mark up to 64 NSP, NSZ, XCI or XCZ files across folders, then choose Install selected. A selects one file.": "Markieren Sie bis zu 64 NSP-, NSZ-, XCI- oder XCZ-Dateien in Ordnern und wählen Sie dann Ausgewählte Installation aus. A wählt eine Datei aus.",
+  "A opens options. X installs the highlighted file. Mark up to 64 files with Y to install them together.": "A öffnet die Optionen. X installiert die hervorgehobene Datei. Mit Y bis zu 64 Dateien für die gemeinsame Installation markieren.",
   "Measuring speed...": "Messgeschwindigkeit...",
   "Menu": "Menü",
   "Menu Options": "Menü | Optionen",
@@ -2653,7 +2653,7 @@
   "System memory": "NAND Systemspeicher",
   "System memory %.1f GB": "System Speicher %.1f GB",
   "TO ": "ZU ",
-  "Technical details: config/nexusmanager/log.txt": "Technische Angaben: config/nexusmanager/log.txt",
+  "Technical details: switch/nexusmanager/nexus.log": "Technische Angaben: switch/nexusmanager/nexus.log",
   "Temporary": "Vorübergehend",
   "Temporary install package removed: ": "Temporäres Installationspaket entfernt: ",
   "Temporary package kept: installation failed, stopped or skipped content.": "Temporäres Paket beibehalten: Installation fehlgeschlagen, gestoppt oder Inhalte übersprungen.",
@@ -3373,5 +3373,6 @@
   "This NSP is larger than the FAT32 file limit. Use an exFAT USB drive.": "Diese NSP-Datei überschreitet die maximale Dateigröße von FAT32. Verwende ein USB-Laufwerk mit exFAT.",
   "Could not convert this package to NSP. The original was kept.": "Das Paket konnte nicht in NSP umgewandelt werden. Das Original wurde beibehalten.",
   "This compressed member needs an NSP before it can be linked. Select the original NSZ or XCZ package to convert it.": "Dieser komprimierte Inhalt muss zum Verknüpfen in einer NSP-Datei vorliegen. Wähle das ursprüngliche NSZ- oder XCZ-Paket zur Umwandlung aus.",
-  "The converted NSP stays in the game folder. Keep any originals used by older links.": "Die erstellte NSP bleibt im Spielordner. Behalte Originale, die von älteren Verknüpfungen verwendet werden."
+  "The converted NSP stays in the game folder. Keep any originals used by older links.": "Die erstellte NSP bleibt im Spielordner. Behalte Originale, die von älteren Verknüpfungen verwendet werden.",
+  "Direct Play can now link games when an old HOME icon is left behind. Network folders show when game files are being checked. Use A for options, Y to select files and X to review an install.": "Direct Play kann Spiele trotz eines alten HOME-Symbols verknüpfen. Bei Netzwerkordnern wird die Dateiprüfung angezeigt. A öffnet Optionen, Y wählt Dateien aus und X zeigt die Installationsabfrage."
 }

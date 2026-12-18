@@ -1678,7 +1678,7 @@
   "Manager will verify the files, install any required original tickets and add the games to HOME.": "管理者は、ファイルを確認し、必要な元のチケットをインストールし、ゲームをHOMEに追加します。",
   "Manual": "マニュアル",
   "Mark file": "マークファイル",
-  "Mark up to 64 NSP, NSZ, XCI or XCZ files across folders, then choose Install selected. A selects one file.": "64 NSP、NSZ、XCI、XCZファイルをフォルダ全体にマークアップし、選択したインストールを選択します。 1つのファイルを選択します。",
+  "A opens options. X installs the highlighted file. Mark up to 64 files with Y to install them together.": "Aでオプションを開き、Xでカーソル位置のファイルをインストールします。Yで最大64個のファイルを選んで一括インストールできます。",
   "Measuring speed...": "測定速度...",
   "Menu": "メニュー",
   "Menu Options": "メニュー設定",
@@ -2653,7 +2653,7 @@
   "System memory": "本体保存メモリー",
   "System memory %.1f GB": "本体保存メモリー %.1f GB",
   "TO ": "お問い合わせ ",
-  "Technical details: config/nexusmanager/log.txt": "技術的な詳細: config/nexusmanager/log.txt",
+  "Technical details: switch/nexusmanager/nexus.log": "技術的な詳細: switch/nexusmanager/nexus.log",
   "Temporary": "一時",
   "Temporary install package removed: ": "一時的なインストールパッケージを削除: ",
   "Temporary package kept: installation failed, stopped or skipped content.": "一時的なパッケージは保存しました: インストールが失敗しました, 停止またはスキップされたコンテンツ.",
@@ -3373,5 +3373,6 @@
   "This NSP is larger than the FAT32 file limit. Use an exFAT USB drive.": "この NSP は FAT32 のファイルサイズ上限を超えています。exFAT の USB ドライブを使用してください。",
   "Could not convert this package to NSP. The original was kept.": "NSP に変換できませんでした。元のファイルは保持されています。",
   "This compressed member needs an NSP before it can be linked. Select the original NSZ or XCZ package to convert it.": "この圧縮データをリンクするには NSP への変換が必要です。元の NSZ または XCZ パッケージを選んで変換してください。",
-  "The converted NSP stays in the game folder. Keep any originals used by older links.": "変換した NSP はゲームフォルダーに保存されます。以前のリンクが使用している元のファイルは残してください。"
+  "The converted NSP stays in the game folder. Keep any originals used by older links.": "変換した NSP はゲームフォルダーに保存されます。以前のリンクが使用している元のファイルは残してください。",
+  "Direct Play can now link games when an old HOME icon is left behind. Network folders show when game files are being checked. Use A for options, Y to select files and X to review an install.": "HOME に古いアイコンが残っていても、Direct Play でゲームをリンクできるようになりました。ネットワークフォルダーではファイルの確認中にその旨が表示されます。A でオプション、Y で選択、X でインストールの確認画面を開きます。"
 }

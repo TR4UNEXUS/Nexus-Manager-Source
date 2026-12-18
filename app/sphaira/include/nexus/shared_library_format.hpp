@@ -35,7 +35,7 @@ inline bool Parse(std::string_view data,Games& games){
             auto& game=games[id];game.usb|=value[0]=='2';game.name=name;
         }else if(row[0]=='P'){
             auto i=games.find(id);
-            if(i==games.end()||!directplay::SafePath(value)||!files::Canonical(value)||i->second.paths.size()>=256)return false;
+            if(i==games.end()||!directplay::SafePath(value)||!files::Canonical(value)||i->second.paths.size()>=directplay::MaxPackages)return false;
             auto lower=files::Fold(std::string(value));
             if(!lower.ends_with(".nsp")&&!lower.ends_with(".xci"))return false;
             i->second.paths.emplace(value);i->second.usb=true;

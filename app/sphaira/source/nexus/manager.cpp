@@ -561,7 +561,10 @@ Result LinkUsbPackages(ui::ProgressBox* progress,u64 generation,const std::vecto
     }
     const unsigned prepare_range=compressed.empty()?0:5500;
     size_t prepared{};
-    R_UNLESS(destinations.size()<=nexus::batch::MaxPackages,nexus::Invalid);
+    if(destinations.size()>nexus::directplay::MaxPackages) {
+        detail="Too many files for one game. Direct Play supports up to "_nx+std::to_string(nexus::directplay::MaxPackages)+" packages, including the base, update and DLC."_nx;
+        return nexus::Invalid;
+    }
     nexus::Client usb;
     R_TRY(CheckLinkReader(usb, generation, detail));
     std::vector<std::unique_ptr<UsbSource>> readers;

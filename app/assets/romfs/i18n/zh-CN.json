@@ -1678,7 +1678,7 @@
   "Manager will verify the files, install any required original tickets and add the games to HOME.": "管理员将核查文件,安装任何所需的原始票,并将游戏添加到Home.",
   "Manual": "手动",
   "Mark file": "标记文件",
-  "Mark up to 64 NSP, NSZ, XCI or XCZ files across folders, then choose Install selected. A selects one file.": "横跨文件夹标记最多64 NSP,NSZ,XCI或XCZ文件,然后选择所选择的安装.  一个选择一个文件。",
+  "A opens options. X installs the highlighted file. Mark up to 64 files with Y to install them together.": "按 A 打开选项，按 X 安装高亮的文件。用 Y 最多可标记 64 个文件一起安装。",
   "Measuring speed...": "测量速度...",
   "Menu": "菜单",
   "Menu Options": "菜单选项",
@@ -2653,7 +2653,7 @@
   "System memory": "主机内存",
   "System memory %.1f GB": "主机内存 %.1f GB",
   "TO ": "改为 ",
-  "Technical details: config/nexusmanager/log.txt": "技术细节:配置/nexusmanager/log.txt",
+  "Technical details: switch/nexusmanager/nexus.log": "技术细节:switch/nexusmanager/nexus.log",
   "Temporary": "临时",
   "Temporary install package removed: ": "暂时安装软件包已删除 : ",
   "Temporary package kept: installation failed, stopped or skipped content.": "临时包保存: 安装失败、 停止或跳过内容 。",
@@ -3373,5 +3373,6 @@
   "This NSP is larger than the FAT32 file limit. Use an exFAT USB drive.": "此 NSP 超过 FAT32 的单文件大小限制。请使用 exFAT 格式的 USB 设备。",
   "Could not convert this package to NSP. The original was kept.": "无法将此软件包转换为 NSP。已保留原文件。",
   "This compressed member needs an NSP before it can be linked. Select the original NSZ or XCZ package to convert it.": "此压缩内容需要转换为 NSP 才能关联。请选择原始 NSZ 或 XCZ 软件包进行转换。",
-  "The converted NSP stays in the game folder. Keep any originals used by older links.": "转换后的 NSP 保存在游戏文件夹中。请保留旧关联仍在使用的原文件。"
+  "The converted NSP stays in the game folder. Keep any originals used by older links.": "转换后的 NSP 保存在游戏文件夹中。请保留旧关联仍在使用的原文件。",
+  "Direct Play can now link games when an old HOME icon is left behind. Network folders show when game files are being checked. Use A for options, Y to select files and X to review an install.": "即使 HOME 菜单中还留有旧图标，Direct Play 也能关联游戏。网络文件夹会显示游戏文件的检查状态。按 A 打开选项，按 Y 选择文件，按 X 查看安装确认。"
 }

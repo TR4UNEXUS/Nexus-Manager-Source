@@ -1678,7 +1678,7 @@
   "Manager will verify the files, install any required original tickets and add the games to HOME.": "Trình quản lý sẽ xác minh các tập tin, cài đặt bất kỳ vé gốc cần thiết và thêm trò chơi vào nhà.",
   "Manual": "Thủ công",
   "Mark file": "Tập tin Đánh dấu",
-  "Mark up to 64 NSP, NSZ, XCI or XCZ files across folders, then choose Install selected. A selects one file.": "Đánh dấu tới 64 hệ thống NSZ, XCI hoặc XCZ, rồi chọn cài đặt đã chọn.  Một tập tin được chọn.",
+  "A opens options. X installs the highlighted file. Mark up to 64 files with Y to install them together.": "Nhấn A để mở tùy chọn, X để cài tệp đang tô sáng. Dùng Y để chọn tối đa 64 tệp và cài cùng lúc.",
   "Measuring speed...": "Tốc độ ước lượng...",
   "Menu": "Thực đơn",
   "Menu Options": "Menu tuỳ chọn",
@@ -2653,7 +2653,7 @@
   "System memory": "Bộ nhớ máy",
   "System memory %.1f GB": "Bộ nhớ hệ thống %.1f GB",
   "TO ": "TO ",
-  "Technical details: config/nexusmanager/log.txt": "Chi tiết kỹ thuật: config/nexusmanager/log.txt",
+  "Technical details: switch/nexusmanager/nexus.log": "Chi tiết kỹ thuật: switch/nexusmanager/nexus.log",
   "Temporary": "Tạm thời",
   "Temporary install package removed: ": "gỡ bỏ gói cài đặt tạm thời: ",
   "Temporary package kept: installation failed, stopped or skipped content.": "Gói tạm thời giữ: cài đặt bị lỗi, dừng hay bỏ qua nội dung.",
@@ -3373,5 +3373,6 @@
   "This NSP is larger than the FAT32 file limit. Use an exFAT USB drive.": "Tệp NSP này vượt quá giới hạn kích thước tệp của FAT32. Hãy dùng ổ USB định dạng exFAT.",
   "Could not convert this package to NSP. The original was kept.": "Không thể chuyển gói này sang NSP. Tệp gốc vẫn được giữ lại.",
   "This compressed member needs an NSP before it can be linked. Select the original NSZ or XCZ package to convert it.": "Nội dung nén này cần được chuyển sang NSP để liên kết. Hãy chọn gói NSZ hoặc XCZ gốc để chuyển đổi.",
-  "The converted NSP stays in the game folder. Keep any originals used by older links.": "Tệp NSP sau khi chuyển đổi được lưu trong thư mục trò chơi. Hãy giữ các tệp gốc mà các liên kết cũ vẫn đang dùng."
+  "The converted NSP stays in the game folder. Keep any originals used by older links.": "Tệp NSP sau khi chuyển đổi được lưu trong thư mục trò chơi. Hãy giữ các tệp gốc mà các liên kết cũ vẫn đang dùng.",
+  "Direct Play can now link games when an old HOME icon is left behind. Network folders show when game files are being checked. Use A for options, Y to select files and X to review an install.": "Direct Play có thể liên kết trò chơi ngay cả khi HOME còn biểu tượng cũ. Thư mục mạng cho biết khi nào ứng dụng đang kiểm tra tệp. Nhấn A để mở tùy chọn, Y để chọn tệp và X để xem lại trước khi cài đặt."
 }

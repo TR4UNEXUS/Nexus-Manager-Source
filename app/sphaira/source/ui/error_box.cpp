@@ -213,7 +213,7 @@ const char* SimpleReason(Result code) {
     case Result_NspInvalidHeader: case Result_XciInvalidHeader: case Result_NspBadMagic: case Result_XciBadMagic: return "This install file is incomplete or is not a supported package. Check the original file before retrying."_nx;
     case Result_NroBadMagic: case Result_NroBadSize: return "This homebrew app file is incomplete or is not a supported NRO. Check the original file before retrying."_nx;
     case Result_YatiInvalidNcaSha256: return "Game data is incomplete, has an unexpected size, or differs from the bytes expected for this operation. Check the install details for the affected file."_nx;
-    case Result_NcaFailedNcaHeaderHashVerify: return "The game header failed its signature check. For a trusted rebuilt package, open Install games and enable Allow modified game headers before installing or linking a network game through microSD."_nx;
+    case Result_NcaFailedNcaHeaderHashVerify: return "The game header failed its signature check. Check the original package."_nx;
     case Result_KeyMissingNcaKeyArea: case Result_KeyMissingTitleKek: case Result_KeyMissingMasterKey: return "The app is missing information needed to read this content. Check your private setup and original game installation. Never share keys in a support log."_nx;
     default: return nullptr;
     }
@@ -259,7 +259,7 @@ auto ErrorBox::Draw(NVGcontext* vg, Theme* theme) -> void {
     nexusdialog::Brand(vg,x,y+26,"/  HELP");
     // Scroll long diagnostics at a readable size while the Close button stays fixed.
     m_message_scroll.Draw(vg,{x,y+86,w,332},m_message.c_str(),22);
-    gfx::drawText(vg,x,y+433,16,nexusdialog::Muted(),"Technical details: config/nexusmanager/log.txt"_nx);
+    gfx::drawText(vg,x,y+433,16,nexusdialog::Muted(),"Logs in /switch/nexusmanager/   nexus.log and operation-failures.log"_nx);
     const auto close_label=std::string(gfx::getButton(Button::A))+"  Close"_nx;
     nexusdialog::Button(vg,{x,y+m_pos.h-86,w,54},close_label.c_str(),true);
 }
