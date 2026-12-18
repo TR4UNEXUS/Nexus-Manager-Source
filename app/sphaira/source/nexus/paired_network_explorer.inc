@@ -25,6 +25,11 @@ std::string ReportField(std::string s){
 }
 Result NetworkAction(ProgressBox* p,std::string_view op,std::string_view arg,const std::string& nonce,
                      u64 epoch,u64 generation,std::string& body,std::string& detail){
+    if(op=="NASFINISH"){
+        detail="Reconnect to refresh the Switch library."_nx;
+        R_UNLESS(arg.empty(),nexus::Invalid);
+        return sphaira::nexusapp::exchange::PrepareConnection(p,generation);
+    }
     const auto profiles=Load();
     if(op=="NASROOTS"){
         for(const auto& c:profiles)if(nexus::network::Valid(c))
@@ -34,9 +39,15 @@ Result NetworkAction(ProgressBox* p,std::string_view op,std::string_view arg,con
     std::shared_ptr<const NetworkReview> review;
     std::string profile,path;
     u64 app{};
+    nexus::pcscan::Plan plan;
     bool sd_links=op=="NASLINK" && arg.size()==52 && arg.ends_with("|SD");
     if(sd_links)arg.remove_suffix(3);
-    if(op=="NASLINK"){
+    if(op=="NASPLAN"){
+        detail="The PC sent an invalid game list. Check the folder and scan again."_nx;
+        R_UNLESS(plan.Parse(arg),nexus::Invalid);
+        plan.nonce=nonce;profile=plan.profile;app=plan.app;sd_links=plan.sd;
+        if(sd_links)R_UNLESS(nexus::sdnet::Supported(),nexus::Unavailable);
+    }else if(op=="NASLINK"){
         detail="The selection has expired. Scan the game folder again."_nx;
         R_UNLESS(arg.size()==49 && arg[32]=='|',nexus::Invalid);
         const auto field=arg.substr(33);
@@ -71,10 +82,25 @@ Result NetworkAction(ProgressBox* p,std::string_view op,std::string_view arg,con
     R_TRY(p->ShouldExitResult());
     R_TRY(session->Open(&detail));
     R_TRY(MountLocation(session,c,password,detail));
-    if(op=="NASLINK"){
+    if(op=="NASLINK" || op=="NASPLAN"){
+        detail="Reconnect the drive for your HOME links, or choose microSD."_nx;
         nexus::Client usb;if(sd_links)generation=0;else R_TRY(usb.Check(generation));
         session->usb_generation=generation;
         CopyIO io(session,p,generation);R_TRY(io.Check());
+        if(op=="NASPLAN"){
+            const auto root=nexus::network::StartFolder(c);
+            R_UNLESS(Canonical(root),nexus::Invalid);
+            for(auto& file:plan.parts){
+                R_TRY(p->ShouldExitResult());
+                if(root!="/")file.path=root+file.path;
+                detail=std::string("Choose the same folder on both devices. This file is missing or a different size."_nx)+"\n"+Leaf(file.path);
+                R_UNLESS(Canonical(file.path),nexus::Invalid);
+                Entry actual;bool exists{};
+                R_TRY(io.Stat(false,file.path,actual,exists));
+                R_UNLESS(exists && !actual.directory && actual.size==file.size,nexus::Invalid);
+            }
+            return LinkRemoteParts(session,io,p,plan.parts,app,detail,sd_links,&plan);
+        }
         const auto& game=review->games.games.at(app);
         return LinkRemoteParts(session,io,p,game.CurrentPackages(),app,detail,sd_links);
     }
@@ -121,6 +147,7 @@ Result NetworkAction(ProgressBox* p,std::string_view op,std::string_view arg,con
 bool PairedNetworkAvailable(){return true;}
 bool PairedNetworkSdAvailable(){return nexus::sdnet::Supported();}
 void ClearPairedNetwork(){
+    nexus::pcscan::mailbox.Disconnect();
     std::scoped_lock lock(explorer_mutex);++explorer_session;reviewed_games.reset();report_nonce.clear();report_body.clear();
 }
 std::string NetworkReport(std::string_view nonce){

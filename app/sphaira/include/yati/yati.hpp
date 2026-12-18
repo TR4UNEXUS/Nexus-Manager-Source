@@ -21,6 +21,7 @@
 
 namespace nexus { class Client; }
 
+namespace nexus::pcscan {struct Plan;}
 namespace sphaira::yati {
 
 struct Config {
@@ -88,6 +89,7 @@ struct ConfigOverride {
     bool reuse_existing_usb_only{};
     // A pinned, local, read-only USB package. Enabling this mode never extracts an NCA.
     bool network_sd_links{};
+    const nexus::pcscan::Plan* pc_scan{}; // Owned by the paired network job.
     std::string linked_usb_package;
     u64 linked_usb_package_size{};
     bool quick_link{}; // User chose bounded checks for raw game-folder packages.

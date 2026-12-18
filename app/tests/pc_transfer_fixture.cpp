@@ -10,6 +10,7 @@
 #include "nexus/direct_play_request.hpp"
 #include "nexus/shared_library_format.hpp"
 #include "nexus/file_manager_core.hpp"
+#include "nexus/pc_scan.hpp"
 #include <openssl/sha.h>
 #include <optional>
 #include <dirent.h>
@@ -67,7 +68,7 @@ struct FsFile {std::string path;bool live{};};
 struct FsDir {std::vector<FsDirectoryEntry> entries;size_t pos{};bool live{};};
 // The isolated transfer fixture has no NAS connection or savedata service.
 namespace sphaira::devoptab {
-bool PairedNetworkAvailable(){return false;}
+bool PairedNetworkAvailable(){return true;}
 bool PairedNetworkSdAvailable(){return false;}
 std::string NetworkReport(std::string_view){return {};}
 }
@@ -407,6 +408,27 @@ static void DirectPlayUploads(){
             [&](const void* b,size_t n){reply.append(static_cast<const char*>(b),n);return true;});
         return ok?reply:"ERR";
     };
+    {
+        using namespace nexus;
+        const std::string job(32,'a'),challenge(16,'b'),digest(64,'c'),plan="check the frame";
+        assert(call("NASCAPS","",0,"").find("PCSCAN1")!=std::string::npos);
+        assert(call("NASPLAN",job,plan.size(),"x")=="ERR" && !directupload::links.Busy());
+        assert(call("NASPLAN",job,pcscan::MaxPlan+1,"")=="ERR" && !directupload::links.Busy());
+        assert(call("NASPLAN",job,plan.size(),plan)=="READY\nACCEPTED\n");
+        auto work=directupload::links.Take();
+        assert(work && work->folder==job+"|NASPLAN|"+plan && work->network_job && !work->network_read);
+        assert(pcscan::mailbox.Begin(job,challenge,0,1024,4194304,9000));
+        assert(call("DIRECTSTATUS",job,0,"")=="HASH "+challenge+" 0 1024 4194304 9000\n");
+        assert(call("NASANSWER",nonce+"|"+challenge+"|WAIT",0,"")=="ERR");
+        assert(call("NASANSWER",job+"|"+challenge+"|"+digest+"|"+digest,0,"")=="OK\n");
+        pcscan::ResultPair result;
+        assert(pcscan::mailbox.Poll(result)==1 && result.whole[1]==0xcc);
+        pcscan::mailbox.End();directupload::links.Finish("DONE");
+        assert(call("NASFINISH",std::string(32,'f'),0,"")=="ACCEPTED\n");
+        auto end=directupload::links.Take();
+        assert(end && end->folder.ends_with("|NASFINISH|"));
+        directupload::links.Finish("DONE");
+    }
     assert(call("DIRECTFILE",path,4,"GA")=="ERR" && fake::usb.files.empty());
     assert(call("DIRECTFILE",path,4,"FAIL")=="READY\nHASH\n" && fake::usb.files.empty());
     assert(call("DIRECTFILE",path,4,"GAME")=="READY\nOK\n" && fake::usb.files.size()==1);

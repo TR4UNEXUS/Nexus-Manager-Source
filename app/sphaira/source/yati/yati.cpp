@@ -61,6 +61,7 @@
 
 #include "nexus/network_sd_read.hpp"
 #include "nexus/network_approval_io.hpp"
+#include "nexus/pc_scan.hpp"
 namespace sphaira::yati {
 namespace {
 
@@ -473,6 +474,7 @@ struct Yati {
     bool use_package_hashes{};
     bool reuse_existing_usb_only{},defer_reuse_publication{};
     bool network_sd_links{};
+    const nexus::pcscan::Plan* pc_scan{};
     Result PreviewMember(const NcaCollection& nca,const nexus::package_reference::Descriptor& descriptor,u64 at,void* dst,size_t count) {
         if(!network_sd_links)return linked_reader.PreviewPackage(usb_generation,descriptor,at,dst,count);
         nexus_sdnet::Member m{};
@@ -1135,6 +1137,7 @@ Result Yati::Setup(const ConfigOverride& override) {
     reuse_existing_usb_only=override.reuse_existing_usb_only;
     linked_package=override.linked_usb_package;
     network_sd_links=override.network_sd_links;
+    pc_scan=network_sd_links?override.pc_scan:nullptr;
     R_UNLESS(!network_sd_links || (!linked_package.empty() && override.nexus_target==nexus::Target::Sd && nexus::sdnet::Supported()),nexus::Unavailable);
     linked_package_size=override.linked_usb_package_size;
     if(!linked_package.empty()) {
@@ -1715,23 +1718,67 @@ Result Yati::VerifyPackageMember(std::span<TikCollection> tickets,NcaCollection&
     // Even Quick add needs the actual metadata digest to distinguish two
     // different CNMTs with the same title ID and version.
     if(raw_quick && nca.type==NcmContentType_Meta) R_UNLESS(nca.header.size<=64U*1024*1024,nexus::Invalid);
-    Sha256Context hash{};sha256ContextCreate(&hash);
-    std::vector<u8> buffer(1024*1024);
-    for(u64 offset=0;offset<nca.header.size;) {
-        R_TRY(pbox->ShouldExitResult());
-        const auto count=std::min<u64>(buffer.size(),nca.header.size-offset);
-        const auto rc=PreviewMember(nca,descriptor,offset,buffer.data(),count);
-        if(R_FAILED(rc)) {
-            if(diagnostic)diagnostic->text=std::string(network_sd_links?"Could not read this game file from the server."_nx:"Could not read this game file from USB."_nx)+"\n"+nca.name;
-            nexus::Log("link-package-read",rc,offset);
+    // Delegate only the full sequential read to the trusted paired PC.
+    // The console still parses the real package and verifies its own CNMT,
+    // rights, settings and actual reader route. A bool/pass is never accepted.
+    if(pc_scan && StreamedNetworkType(nca.type) && !block && nca.has_expected_hash && nca.header.size>=nexus::pcscan::Minimum &&
+       nca.link_encoding==nexus::package_reference::Encoding::Raw){
+        const auto it=pc_scan->aliases.find(linked_package);
+        R_UNLESS(it!=pc_scan->aliases.end() && it->second<pc_scan->parts.size() &&
+                 pc_scan->parts[it->second].size==linked_package_size,nexus::Invalid);
+        u64 salt{};randomGet(&salt,sizeof(salt));
+        char challenge[17];std::snprintf(challenge,sizeof(challenge),"%016llx",static_cast<unsigned long long>(salt));
+        constexpr u64 window=nexus::pcscan::Window;
+        const u64 middle=window+salt%(nca.header.size-3*window+1);
+        auto& box=nexus::pcscan::mailbox;
+        R_UNLESS(box.Begin(pc_scan->nonce,challenge,it->second,nca.offset,nca.header.size,middle),nexus::Invalid);
+        ON_SCOPE_EXIT(box.End());
+        pbox->NewTransfer("Checking game data on the paired PC"_nx);
+        nexus::pcscan::ResultPair result;
+        for(;;){
+            R_TRY(pbox->ShouldExitResult());
+            const auto state=box.Poll(result);
+            if(state<0){
+                if(diagnostic)diagnostic->text="The PC check stopped. Reconnect and scan the same folder again."_nx;
+                return nexus::Unavailable;
+            }
+            if(state>0)break;
+            svcSleepThread(50'000'000);
         }
-        R_TRY(rc);
-        if(nca.needs_approval && !offset)
-            R_UNLESS(count>=sizeof(encrypted) && !std::memcmp(buffer.data(),&encrypted,sizeof(encrypted)),Result_YatiInvalidNcaSha256);
-        sha256ContextUpdate(&hash,buffer.data(),count);offset+=count;
-        pbox->AddTransferBytes(count);pbox->UpdateTransfer(offset,nca.header.size);
+        // Bind the full digest to this particular request and the raw bytes
+        // seen by the console. Sampled data is never used as a content hash.
+        Sha256Context sample{};sha256ContextCreate(&sample);
+        sha256ContextUpdate(&sample,challenge,16);
+        std::vector<u8> block_bytes(window);
+        for(const u64 pos:std::array<u64,3>{0,middle,nca.header.size-window}){
+            R_TRY(pbox->ShouldExitResult());
+            R_TRY(PreviewMember(nca,descriptor,pos,block_bytes.data(),window));
+            if(!pos)R_UNLESS(!std::memcmp(block_bytes.data(),&encrypted,sizeof(encrypted)),Result_YatiInvalidNcaSha256);
+            sha256ContextUpdate(&sample,block_bytes.data(),window);
+        }
+        nexus::pcscan::Digest actual{};sha256ContextGetHash(&sample,actual.data());
+        R_UNLESS(actual==result.sample,Result_YatiInvalidNcaSha256);
+        std::memcpy(nca.source_digest,result.whole.data(),32);
+        nexus::Log("network-pc-read",0,nca.header.size);
+    }else{
+        Sha256Context hash{};sha256ContextCreate(&hash);
+        std::vector<u8> buffer(1024*1024);
+        for(u64 offset=0;offset<nca.header.size;) {
+            R_TRY(pbox->ShouldExitResult());
+            const auto count=std::min<u64>(buffer.size(),nca.header.size-offset);
+            const auto rc=PreviewMember(nca,descriptor,offset,buffer.data(),count);
+            if(R_FAILED(rc)) {
+                if(diagnostic)diagnostic->text=std::string(network_sd_links?"Could not read this game file from the server."_nx:"Could not read this game file from USB."_nx)+"\n"+nca.name;
+                nexus::Log("link-package-read",rc,offset);
+            }
+            R_TRY(rc);
+            if(nca.needs_approval && !offset)
+                R_UNLESS(count>=sizeof(encrypted) && !std::memcmp(buffer.data(),&encrypted,sizeof(encrypted)),Result_YatiInvalidNcaSha256);
+            sha256ContextUpdate(&hash,buffer.data(),count);offset+=count;
+            pbox->AddTransferBytes(count);pbox->UpdateTransfer(offset,nca.header.size);
+        }
+        sha256ContextGetHash(&hash,nca.source_digest);
     }
-    sha256ContextGetHash(&hash,nca.source_digest);
     if(!raw_quick) R_UNLESS(!memcmp(nca.source_digest,&nca.content_id,sizeof(nca.content_id)) &&
         (!nca.has_expected_hash || !memcmp(nca.source_digest,nca.expected_hash,32)),Result_YatiInvalidNcaSha256);
     nca.skipped=true;

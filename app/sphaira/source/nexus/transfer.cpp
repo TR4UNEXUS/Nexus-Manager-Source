@@ -9,6 +9,7 @@
 #include "nexus/library_exchange.hpp"
 #include "nexus/direct_upload.hpp"
 #include "nexus/paired_network_explorer.hpp"
+#include "nexus/pc_scan.hpp"
 #include "nexus/mods.hpp"
 #include "nexus/mod_contents.hpp"
 #include "nexus/paired_files.hpp"
@@ -452,6 +453,9 @@ Result RunPairedGameRemoval(sphaira::ui::ProgressBox* p, const sphaira::nexusapp
 Result PairedNetwork(sphaira::ui::ProgressBox* p,const std::string& request,u64 generation,std::string& detail){
     R_UNLESS(mode==Mode::PairedWifi && directupload::links.Busy() && lifecycle::CanPoll(),Bad);
     pairedRemovalWorker=true;ON_SCOPE_EXIT(pairedRemovalWorker=false);
+    // A PC scan submits one job per title. Expire destructive selections as
+    // soon as a batch begins, but rebuild the entire catalogue only once.
+    if(request.compare(32,9,"|NASPLAN|")==0)sphaira::nexusapp::exchange::InvalidateConnection();
     const auto rc=sphaira::devoptab::RunNetworkExplorer(p,request,generation,detail);
     if(R_SUCCEEDED(rc) && request.size()>41 && request.compare(32,9,"|NASLINK|")==0){
         const auto refresh=sphaira::nexusapp::exchange::PrepareConnection(p,generation);
@@ -705,19 +709,50 @@ bool PairedTransfer(std::string_view op,std::string_view relative,uint64_t size,
         auto status=exchange::PairedRemovalStatus(relative)+"\n";
         return send(status.data(),status.size());
     }
-    if(op=="DIRECTSTATUS")return directupload::Transfer(op,relative,size,0,read,send);
+    if(op=="NASANSWER" && !size && mode==Mode::PairedWifi && lifecycle::CanPoll() && directupload::links.Busy())
+        return pcscan::mailbox.Answer(relative) && send("OK\n",3);
+    if(op=="DIRECTSTATUS"){
+        if(!size && mode==Mode::PairedWifi && lifecycle::CanPoll()){
+            auto query=pcscan::mailbox.Status(relative);
+            if(!query.empty()){query+='\n';return send(query.data(),query.size());}
+        }
+        return directupload::Transfer(op,relative,size,0,read,send);
+    }
     const bool usb_game=op=="GAME" || op=="GAMECARD";
     const bool sd_game=op=="GAMESDCARD";
     const bool internal_game=op=="GAMEUSERCARD";
     const bool game=usb_game || sd_game || internal_game;
     const auto target=internal_game?Target::Internal:sd_game?Target::Sd:Target::Usb;
     if(exchange::PairedRemovalBusy()||exchange::WifiReviewPending()||directupload::links.Busy()){
-        if(game||op=="CLEANSCAN"||op=="CLEANAPPLY")return send("BUSY\n",5);
+        if(game||op=="NASPLAN"||op=="CLEANSCAN"||op=="CLEANAPPLY")return send("BUSY\n",5);
         return false;
     }
     if(op=="NASCAPS" && size==0 && mode==Mode::PairedWifi && lifecycle::CanPoll() && sphaira::devoptab::PairedNetworkAvailable())
-        return sphaira::devoptab::PairedNetworkSdAvailable()?send("NASDIR2 SDNET1 NASCONVERT\n",26):send("NASDIR2 NASCONVERT\n",19);
-    if(op=="NASROOTS" || op=="NASDIR2" || op=="NASDIR" || op=="NASSCAN" || op=="NASCONVERT" || op=="NASLINK" || op=="NASRESULT"){
+    {
+        const std::string_view caps=sphaira::devoptab::PairedNetworkSdAvailable()?
+            "NASDIR2 SDNET1 NASCONVERT PCSCAN1\n":"NASDIR2 NASCONVERT PCSCAN1\n";
+        return send(caps.data(),caps.size());
+    }
+    if(op=="NASPLAN"){
+        if(mode!=Mode::PairedWifi || !lifecycle::CanPoll() || !sphaira::devoptab::PairedNetworkAvailable() ||
+           !size || size>pcscan::MaxPlan || relative.size()!=32 ||
+           relative.find_first_not_of("0123456789abcdef")!=relative.npos)return false;
+        directupload::Link job{};
+        job.network_job=true;job.generation=pairedUsbGeneration.load();
+        job.folder=std::string(relative)+"|NASPLAN|";
+        auto pos=job.folder.size();job.folder.resize(pos+size);
+        if(!send("READY\n",6))return false;
+        while(pos<job.folder.size()){
+            const int got=read(job.folder.data()+pos,job.folder.size()-pos);
+            if(got<=0 || size_t(got)>job.folder.size()-pos || !lifecycle::CanPoll())return false;
+            pos+=got;
+        }
+        std::scoped_lock lock(queueMutex);
+        if(mode!=Mode::PairedWifi || installBusy || ftpStream || !jobs.empty() || !directupload::links.Start(relative,job))
+            return send("BUSY\n",5);
+        return send("ACCEPTED\n",9);
+    }
+    if(op=="NASROOTS" || op=="NASDIR2" || op=="NASDIR" || op=="NASSCAN" || op=="NASCONVERT" || op=="NASLINK" || op=="NASFINISH" || op=="NASRESULT"){
         if(size || mode!=Mode::PairedWifi || !lifecycle::CanPoll())return false;
         if(!sphaira::devoptab::PairedNetworkAvailable())return send("UNSUPPORTED\n",12);
         const auto nonce=relative.substr(0,32);
@@ -729,7 +764,7 @@ bool PairedTransfer(std::string_view op,std::string_view relative,uint64_t size,
             auto header="DATA "+std::to_string(data.size())+"\n";
             return send(header.data(),header.size()) && send(data.data(),data.size());
         }
-        if(op=="NASROOTS" ? relative!=nonce : relative.size()<34 || relative[32]!='|')return false;
+        if((op=="NASROOTS" || op=="NASFINISH") ? relative!=nonce : relative.size()<34 || relative[32]!='|')return false;
         std::scoped_lock lock(queueMutex);
         if(installBusy||ftpStream||!jobs.empty())return send("BUSY\n",5);
         directupload::Link job{};

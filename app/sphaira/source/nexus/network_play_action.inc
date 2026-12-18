@@ -66,7 +66,7 @@ Result SaveNetworkRoute(const netplay::Route& route,const std::string& key) {
 }
 
 Result PrepareNetworkPart(CopyIO& io,nexus::Client& usb,u64 generation,Service& reader,const Connection& c,
-                          const Entry& item,std::string& alias,std::string& detail,bool sd_links) {
+                          const Entry& item,std::string& alias,std::string& detail,bool sd_links,const nexus::pcscan::Digest* expected=nullptr) {
     const auto filename="\n"+Leaf(item.path);
     detail="Could not read this game file from the selected location."_nx+filename;
     netplay::Route route{};
@@ -83,6 +83,10 @@ Result PrepareNetworkPart(CopyIO& io,nexus::Client& usb,u64 generation,Service& 
     io.EndRead();
     R_TRY(rc);R_UNLESS(sampled,IoError);
     sha256ContextGetHash(&ctx,route.fingerprint);
+    if(expected && std::memcmp(expected->data(),route.fingerprint,expected->size())){
+        detail="The PC and Switch found different files. Choose the same server folder on both devices."_nx+filename;
+        return nexus::Invalid;
+    }
     unsigned char id[32];sha256CalculateHash(id,&route,sizeof(route));
     const auto key=netplay::Hex(id);
     detail="Could not save the game link on the microSD."_nx+filename;
@@ -118,7 +122,7 @@ Result PrepareNetworkPart(CopyIO& io,nexus::Client& usb,u64 generation,Service& 
     return 0;
 }
 
-Result LinkRemoteParts(SessionPtr session,CopyIO& io,ProgressBox* p,const std::vector<Entry>& parts,u64 expected_app,std::string& detail,bool sd_links=false){
+Result LinkRemoteParts(SessionPtr session,CopyIO& io,ProgressBox* p,const std::vector<Entry>& parts,u64 expected_app,std::string& detail,bool sd_links=false,nexus::pcscan::Plan* plan=nullptr){
     if(parts.size()>nexus::directplay::MaxPackages){
         detail="Too many files for one game. Direct Play supports up to "_nx+std::to_string(nexus::directplay::MaxPackages)+" packages, including the base, update and DLC."_nx;
         return nexus::Invalid;
@@ -150,7 +154,8 @@ Result LinkRemoteParts(SessionPtr session,CopyIO& io,ProgressBox* p,const std::v
         R_TRY(p->ShouldExitResult());
         p->NewTransfer("Checking game file "_nx+std::to_string(aliases.size()+1)+" / "+std::to_string(parts.size())).SetProgressNote(Leaf(part.path));
         std::string alias;
-        R_TRY(PrepareNetworkPart(io,usb,status.generation,reader,c,part,alias,detail,sd_links));
+        R_TRY(PrepareNetworkPart(io,usb,status.generation,reader,c,part,alias,detail,sd_links,plan?&plan->fingerprints[aliases.size()]:nullptr));
+        if(plan)plan->aliases.emplace(alias,aliases.size());
         aliases.push_back(std::move(alias));
     }
     p->NewTransfer("Adding game to HOME"_nx);
@@ -161,7 +166,7 @@ Result LinkRemoteParts(SessionPtr session,CopyIO& io,ProgressBox* p,const std::v
             packages.push_back({readers.back().get(),aliases[i],parts[i].size});
         }
         R_UNLESS(!packages.empty(),nexus::Invalid);
-        yati::ConfigOverride config{};config.nexus_target=nexus::Target::Sd;config.network_sd_links=true;
+        yati::ConfigOverride config{};config.nexus_target=nexus::Target::Sd;config.network_sd_links=true;config.pc_scan=plan;
         config.linked_usb_package=packages.front().path;config.linked_usb_package_size=packages.front().size;
         config.reuse_existing_usb_only=true;config.quick_link=true;
         nexus::install::Diagnostic diag{};config.diagnostic=&diag;

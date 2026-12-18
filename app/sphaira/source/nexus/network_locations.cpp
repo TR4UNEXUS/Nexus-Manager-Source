@@ -42,6 +42,8 @@
 #include <mutex>
 #include <charconv>
 #include "nexus/paired_network_explorer.hpp"
+#include "nexus/pc_scan.hpp"
+#include "nexus/library_exchange.hpp"
 
 namespace sphaira::devoptab {
 namespace {

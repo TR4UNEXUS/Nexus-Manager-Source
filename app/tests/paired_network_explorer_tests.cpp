@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Exercise the paired job with the console mount, UI and registration services replaced.
 #include "nexus/direct_play_library.hpp"
+#include "nexus/pc_scan.hpp"
 #include "nexus/network_location_core.hpp"
 #include "nexus/network_play_route.hpp"
 #include <cassert>
@@ -24,6 +25,10 @@ namespace nexus {
 namespace sdnet {bool support=true;bool Supported(){return support;}}
 constexpr Result Invalid=2,Unavailable=3;
 struct Client{Result Check(u64 generation){return generation==9?0:Unavailable;}};
+}
+namespace sphaira::nexusapp::exchange {
+int refreshed{};
+Result PrepareConnection(void*,u64){++refreshed;return 0;}
 }
 namespace sphaira::devoptab {
 using namespace nexus::files;
@@ -51,7 +56,9 @@ struct CopyIO{
         assert(!usb);visited=path;names={"My Game","base.nsp","notes.txt",".private","../escape"};return 0;
     }
     Result Stat(bool usb,const std::string& path,Entry& entry,bool& exists){
-        assert(!usb);exists=true;entry.directory=Leaf(path)=="My Game";return 0;
+        assert(!usb);exists=true;entry.directory=Leaf(path)=="My Game";
+        if(path.ends_with(".xci"))entry.size=8192;
+        return 0;
     }
 };
 Result ReadDirectFolder(SessionPtr,const std::string& path,ProgressBox*,DirectLibrary& lib,std::string&){
@@ -62,10 +69,16 @@ Result ReadDirectFolder(SessionPtr,const std::string& path,ProgressBox*,DirectLi
     assert(lib.Add({path+"/dlc.nsp",1024},{{42,44,0,0x82}},"Test game"));
     lib.skipped.emplace_back("compressed.nsz\nPrepare this file first");return 0;
 }
+Result ConvertOnNas(SessionPtr,ProgressBox*,const Entry&,std::string&){return nexus::Unavailable;}
 std::string PartSummary(const nexus::direct_play::Game&){return "Base + update + 1 DLC";}
 int linked=0;
-Result LinkRemoteParts(SessionPtr session,CopyIO&,ProgressBox*,const std::vector<Entry>& parts,u64 id,std::string&,bool sd){
+Result LinkRemoteParts(SessionPtr session,CopyIO&,ProgressBox*,const std::vector<Entry>& parts,u64 id,std::string&,bool sd,nexus::pcscan::Plan* plan=nullptr){
     assert(sd?session->usb_generation==0:session->usb_generation==9);
+    if(plan){
+        assert(id==42 && parts.size()==1 && parts[0].size==8192 && plan->fingerprints.size()==1);
+        assert(parts[0].path==(sd?"/allowed/Sub/Test @ 1.xci":"/Sub/Test @ 1.xci"));
+        ++linked;return 0;
+    }
     assert(id==42 && parts.size()==3);
     for(const auto& entry:parts)assert(!entry.path.ends_with("old.nsp"));
     ++linked;return 0;
@@ -104,6 +117,32 @@ void Test(){
     assert(run('a',link+"|SD",0)!=0 && linked==2);
     ClearPairedNetwork();assert(NetworkReport(std::string(32,'b')).empty());
     assert(run('c',link)!=0 && linked==2);
+    const std::string row="8192\t"+std::string(64,'f')+"\tTest @ 1.xci\n";
+    auto plan="NASPLAN|"+profile+"\t/Sub\t000000000000002A\tSD\n";
+    assert(run('a',plan+row)!=0 && linked==2);
+    nexus::sdnet::support=true;
+    assert(run('a',plan+row,0)==0 && linked==3);
+    assert(run('a',"NASPLAN|"+other+"\t/Sub\t000000000000002A\tUSB\n"+row)==0 && linked==4);
+    for(std::string bad:{"../wrong.xci","/base.xci","base.nsz","a\\b.xci","a/./base.xci","$tmp/base.xci","x\t.xci"})
+        assert(run('b',plan+"8192\t"+std::string(64,'c')+"\t"+bad+"\n")!=0);
+    assert(run('c',plan+row+row)!=0 && run('d',plan+"9"+row)!=0 && linked==4);
+    assert(!sphaira::nexusapp::exchange::refreshed);
+    assert(run('a',"NASFINISH|")==0 && sphaira::nexusapp::exchange::refreshed==1);
+    auto& mail=nexus::pcscan::mailbox;
+    const std::string nonce(32,'c'),token(16,'a'),hash(64,'b');
+    nexus::pcscan::ResultPair result;
+    assert(mail.Begin(nonce,token,7,1048576,4194304,9999));
+    assert(mail.Status(nonce)=="HASH "+token+" 7 1048576 4194304 9999");
+    assert(mail.Status(std::string(32,'d')).empty() && mail.Poll(result)==0);
+    auto prefix=nonce+"|"+token+"|";
+    assert(mail.Answer(prefix+"WAIT") && !mail.Answer(prefix+"OK"));
+    assert(!mail.Answer(std::string(32,'e')+"|"+token+"|"+hash+"|"+hash));
+    assert(!mail.Answer(nonce+"|"+std::string(16,'d')+"|"+hash+"|"+hash));
+    assert(mail.Answer(prefix+hash+"|"+hash) && mail.Poll(result)==1 && result.whole[31]==0xbb);
+    assert(!mail.Answer(prefix+std::string(64,'a')+"|"+hash));
+    mail.End();assert(!mail.Answer(prefix+hash+"|"+hash));
+    assert(mail.Begin(nonce,token,7,1048576,4194304,9999) && mail.Answer(prefix+"CANCEL") && mail.Poll(result)<0);
+    mail.End();
     std::cout<<"Paired SMB and NFS explorer: profile scope, browsing, review, current game parts, errors, drive changes and expired sessions passed.\n";
 }
 }

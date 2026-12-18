@@ -164,8 +164,12 @@ Result SaveModContents(ui::ProgressBox* p,u64 gen){
     R_UNLESS(text.size()<=Limit,nexus::Invalid);
     return WriteLocal(text,"sdmc:/switch/nexusmanager/pc-library/mods.tsv");
 }
+void InvalidateConnection(){
+    mod_games.clear();session.clear();offered.clear();offered_nros.clear();
+}
 Result PrepareConnection(ui::ProgressBox* p,u64 gen,const std::string& ticket_result){
-    mod_games.clear();session.clear();offered.clear();offered_nros.clear();std::string nro_choices;std::array<u8,16> token{};randomGet(token.data(),token.size());
+    InvalidateConnection();
+    std::string nro_choices;std::array<u8,16> token{};randomGet(token.data(),token.size());
     const auto id=Hex(token.data(),token.size());std::string out="NXREMOTE1\t"+id+"\n";
     out+="notice\tWi-Fi installs to SD card and system memory available\nnotice\tMods contents listing available\nnotice\tPaired SD and USB browsers available\nnotice\tBrowser deletion available\nnotice\tPaired cleanup available\nnotice\tPaired game saves available\nnotice\tSave file listings available\n";
     if(gen){
