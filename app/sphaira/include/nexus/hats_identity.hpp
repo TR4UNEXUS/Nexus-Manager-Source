@@ -33,8 +33,8 @@ inline unsigned EditionCode(std::string_view edition) {
     return 0;
 }
 inline constexpr bool PcLibrarySequence(unsigned sequence) {
-    // NX4 and NX5 retain the same PC library and USB import formats.
-    return sequence >= 1 && sequence <= 5;
+    // NX4 through NX6 retain the same PC library and USB import formats.
+    return sequence >= 1 && sequence <= 6;
 }
 inline bool ReadIdentity(std::string_view json,Identity& out) {
     out={};if(json.empty()||json.size()>16384)return false;

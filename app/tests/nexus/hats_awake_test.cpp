@@ -36,6 +36,12 @@ int main(int argc,char** argv){
     auto dup=identity;dup.insert(1,"\"sequence\":2,");assert(!ReadIdentity(dup,id));
     for(const char* bad:{"NX0","NX01","nx-1","NX1x","v1.12.2-NX1","NX99999999","NX1\n"})assert(!Sequence(bad));
     const auto point=R"({"schema":1,"product":"Nexus HATS","sequence":5,"version":"NX5.1","release_tag":"vNX5.1","atmosphere":"1.12.3","edition":"standard-hoc"})";
+    static_assert(PcLibrarySequence(6) && !PcLibrarySequence(0) && !PcLibrarySequence(7));
+    const auto nx6=R"({"schema":1,"product":"Nexus HATS","sequence":6,"version":"NX6","release_tag":"vNX6","atmosphere":"1.12.3","edition":"standard-hoc"})";
+    Identity nextId;
+    assert(ReadIdentity(nx6,nextId) && nextId.sequence==6 && PcLibrarySequence(nextId.sequence));
+    assert(MatchesPack(nextId,"vNX6","Nexus-NX6-Standard-HOC.zip"));
+    assert(!MatchesPack(nextId,"vNX5.1","Nexus-NX5.1-Standard-HOC.zip"));
     Identity pointId;
     assert(ReadIdentity(point,pointId)&&PcLibrarySequence(pointId.sequence));
     assert(ReleaseLabel(pointId.tag)=="NX5.1"&&MatchesPack(pointId,"vNX5.1","Nexus-NX5.1-Standard-HOC.zip"));
