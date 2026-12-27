@@ -13,6 +13,7 @@ inline std::string FailureDetail(std::string_view step,std::uint32_t result,std:
     std::string text(existing);
     if(!text.empty())text+="\n\n";
     text+="Stopped while "_nx;text+=step;text+=" (";text+=code;text+=").";
+    if(result==0xE02)text+=" A file is in use. Close other apps and follow the recovery steps before trying again."_nx;
     return text;
 }
 }

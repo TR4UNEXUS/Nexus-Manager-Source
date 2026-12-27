@@ -8,6 +8,7 @@ inline constexpr char IdentityPath[]="/atmosphere/nexus-pack.json";
 struct Identity {
     unsigned sequence{};
     std::string version,edition,atmosphere,tag;
+    bool has_components{},xenosphere{},switchu{};
 };
 // NX is one release sequence shared by every edition. It does not reset when
 // the Atmosphere version changes, and is independent of Manager's app version.
@@ -57,6 +58,18 @@ inline bool ReadIdentity(std::string_view json,Identity& out) {
        !yyjson_is_uint(sequence)||!number||yyjson_get_uint(sequence)!=number||
        !id.version.starts_with("NX")||id.tag!="v"+id.version||
        !EditionCode(id.edition)||!sphaira::ui::menu::hats::ParseAppVersion(id.atmosphere))return false;
+    // Separate optional pack components from the base edition. This is
+    // on-card metadata only and does not change boot or import decisions.
+    auto* components=yyjson_obj_get(root,"components");
+    if(yyjson_is_obj(components)){
+        id.has_components=true;
+        const auto present=[&](const char* field){
+            auto* version=yyjson_obj_get(components,field);
+            return yyjson_is_str(version)&&yyjson_get_len(version)>0;
+        };
+        id.xenosphere=present("xenosphere");
+        id.switchu=present("switchu");
+    }
     id.sequence=number;out=std::move(id);return true;
 }
 inline bool MatchesPack(const Identity& id,std::string_view tag,std::string_view filename) {

@@ -2,7 +2,16 @@
 
 Nexus Manager is the Switch app for managing games across SD and USB storage. It provides game installation and moves, USB library import and repair, a file manager, network installation over SMB/NFS, and app updates.
 
-This repository contains the 0.2.95 application source, assets, dependencies, build scripts and tests. The Switch app checks for NSP and NRO updates on the [Nexus Manager release feed](https://github.com/TechRepairs4U/Nexus-Manager/releases/latest).
+This repository contains the 0.2.96 application source, assets, dependencies, build scripts and tests. The Switch app checks for NSP and NRO updates on the [Nexus Manager release feed](https://github.com/TechRepairs4U/Nexus-Manager/releases/latest).
+
+## Changes in 0.2.96
+
+- USB imports wait briefly when the game list is in use and check that the files are unchanged before continuing.
+- Manager retries brief USB read failures while the same drive is connected.
+- Direct Play checks a link that appeared during setup before it can be reused. Conflicting links stay untouched.
+- Installs give HOME more time to respond when it is busy.
+- Reporting status explains why uploads are waiting. A damaged report no longer holds up the rest.
+- Reports identify startup modules, Xenosphere and SwitchU more accurately and give clearer details about failed installs and deletions.
 
 ## Changes in 0.2.95
 

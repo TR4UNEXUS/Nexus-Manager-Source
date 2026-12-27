@@ -1,7 +1,57 @@
 using namespace nexus::reports;
-size_t Queued(){return std::count_if(disk.begin(),disk.end(),[](auto& e){return e.first.ends_with(".json");});}
-void Reset(){Stop();disk.clear();trace.clear();seen.clear();preference=-2;offered=false;started=false;finished=false;cancel=false;last_receipt.clear();next_attempt={};starts=sends=notifications=0;send_rc=0;bad_receipt=write_receipt_failure=remove_failure=sd_failure=false;nexus::lifecycle::foreground=true;resume_pending=false;resume_reports=0;crash_scanned=false;previous_battery_valid=false;nexus::diagnostics::game=0;}
+size_t Queued(){return std::count_if(disk.begin(),disk.end(),[](auto& e){return e.first.starts_with(std::string(Root)+"/")&&e.first.ends_with(".json");});}
+void Reset(){Stop();last_attempt.clear();last_delivery=ReportDelivery::Idle;manual_pending=false;upload_result=0;nexus::updates::simulateDelivery=ReportDelivery::Network;disk.clear();trace.clear();seen.clear();preference=-2;offered=false;started=false;finished=false;cancel=false;last_receipt.clear();next_attempt={};starts=sends=notifications=0;send_rc=0;bad_receipt=write_receipt_failure=remove_failure=sd_failure=false;nexus::lifecycle::foreground=true;resume_pending=false;resume_reports=0;crash_scanned=false;previous_battery_valid=false;nexus::diagnostics::game=0;}
 int main(){
+ const auto scan_modules=[]{
+  nexus::support::Storage s;
+  auto& bytes=disk["/switch/nexusmanager/nexus.log"];bytes.clear();
+  ObserveModules(s);return std::string(bytes.begin(),bytes.end());
+ };
+ Reset();
+ const std::string contents="/atmosphere/contents/";
+ disk[contents+"00FF69636F6EFF00/flags/boot2.flag"]={};
+ disk[contents+"0000000000000001/flags/boot2.flag.off"]={};
+ disk[contents+"0000000000000002/icon.jpg"]={'x'};
+ disk[contents+"0000000000000003"]={};
+ disk[contents+"wrong/flags/boot2.flag"]={};
+ disk[contents+"0000000000000004/flags/boot2.flag/dummy"]={};
+ const auto scan=scan_modules();
+ assert(scan.find("report-configured-module-count rc=0x00000000 value=1\n")!=scan.npos);
+ assert(scan.find("report-configured-module-id rc=0x00000000 value="+std::to_string(0x00FF69636F6EFF00ULL))!=scan.npos);
+ assert(scan.find(contents)==scan.npos);
+ nexus::support::failModuleQuery=true;const auto failure=scan_modules();nexus::support::failModuleQuery=false;
+ assert(failure.find("report-module-scan-failed")!=failure.npos&&failure.find("report-configured-module-count")==failure.npos);
+ Reset();
+ for(unsigned i=0;i<15;++i)disk[contents+"42000000000000"+std::to_string(10+i)+"/flags/boot2.flag"]={};
+ const auto capped=scan_modules();unsigned ids{};
+ for(size_t at=0;(at=capped.find("event=report-configured-module-id ",at))!=capped.npos;++at)++ids;
+ assert(ids==12&&capped.find("report-configured-module-count rc=0x00000000 value=15\n")!=capped.npos);
+ // A failed receipt or a rejected upload cannot hold the whole queue hostage.
+ Reset();assert(!SetPreference(true));QueueFailure("install",21);QueueFailure("repair",22);
+ assert(Queued()==2);cancel=false;send_rc=Fault;nexus::updates::simulateDelivery=ReportDelivery::Rejected;
+ assert(UploadOne()==Fault&&Queued()==2&&Status().find("declined")!=std::string::npos);
+ const auto first=std::string(Root)+"/"+last_attempt;assert(disk.contains(first));
+ send_rc=0;assert(!UploadOne()&&Queued()==1&&disk.contains(first));
+ bad_receipt=true;assert(UploadOne()==nexus::Invalid&&Queued()==1);
+ assert(Status().find("did not confirm")!=std::string::npos);
+ bad_receipt=false;assert(!UploadOne()&&Queued()==0);
+ Reset();assert(!SetPreference(true));
+ disk[std::string(Root)+"/"+std::string(64,'0')+".json"].resize(MaxReport+1);
+ QueueFailure("install",23);cancel=false;assert(!UploadOne()&&sends==1&&Queued()==1);
+ assert(!UploadOne()&&sends==1&&last_delivery==ReportDelivery::Storage);
+ assert(!ClearQueued()&&last_delivery==ReportDelivery::Idle);
+ Reset();assert(!SetPreference(false));std::string detail;
+ next_attempt=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+ assert(!QueueManual("Test offline",detail));send_rc=Fault;nexus::updates::simulateDelivery=ReportDelivery::Certificate;
+ Poll(true);assert(sends==1&&Queued()==1);Poll(true);assert(sends==1&&Status().find("verify the report server")!=std::string::npos);
+ send_rc=0;next_attempt={};Poll(true);assert(sends==2&&!Queued());Poll(false);
+ assert(last_delivery==ReportDelivery::Idle);
+ Reset();
+ const std::string pack=R"({"schema":1,"product":"Nexus HATS","sequence":6,"version":"NX6","release_tag":"vNX6","atmosphere":"1.12.3","edition":"standard-hoc","components":{"xenosphere":"1.12.3","switchu":"1.6.0"}})";
+ disk[nexus::hats::IdentityPath]={pack.begin(),pack.end()};
+ const auto packScan=scan_modules();assert(Queued()==0);
+ for(const char* label:{"report-pack-xenosphere","report-pack-switchu"})
+  assert(packScan.find(std::string("event=")+label+" rc=0x00000000 value=1\n")!=packScan.npos);
  Reset();assert(OfferChoice()&&!OfferChoice());QueueFailure("install",1);assert(!Queued());
  assert(!SetPreference(false));QueueFailure("repair",2);assert(!Queued());
  assert(!SetPreference(true));QueueFailure("install",1);QueueFailure("install",1);QueueFailure("install",0);assert(Queued()==1);

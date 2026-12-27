@@ -25,6 +25,19 @@ Result OpenNativeSd(NcmContentStorage &s) {
     return serviceDispatch(ncmGetServiceSession(), 65030, .out_num_objects = 1, .out_objects = &s.s);
 }
 struct Io { u64 offset, generation; };
+// Repeat only a read-only request that failed. Never replay a write,
+// registration or removal. The service checks generation on each call too.
+template<class Read> Result RetryUsbRead(Client& client,u64 generation,Read read){
+    auto rc=read();
+    for(unsigned attempt=0;attempt<2 && (rc==MAKERESULT(140,401)||rc==MAKERESULT(140,206));++attempt){
+        svcSleepThread(50000000LL<<attempt);
+        const auto checked=client.Check(generation);
+        if(R_FAILED(checked))return checked;
+        rc=read();
+    }
+    return rc;
+}
+
 }
 Result CheckUsbMutationAllowed() {
     // The repair journal lives on physical SD, never on a virtual sdmc view.
@@ -186,9 +199,14 @@ Result Client::CancelVirtualSd() {
 Result Client::Stat(u64 generation, const std::string &path, Info &info) {
     info = {};
     if(!generation || !VolumePathValid(path) || !serviceIsActive(&service)) return Invalid;
-    return serviceDispatchInOut(&service, 6, generation, info,
-        .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_In},
-        .buffers = {{path.c_str(), path.size()+1}});
+    const auto rc=RetryUsbRead(*this,generation,[&]() -> Result {
+        info={};
+        return serviceDispatchInOut(&service, 6, generation, info,
+            .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_In},
+            .buffers = {{path.c_str(), path.size()+1}});
+    });
+    if(R_FAILED(rc))info={};
+    return rc;
 }
 Result Client::Read(u64 generation, const std::string &path, u64 offset, void *buf, size_t size, u64 &actual) {
     actual = 0;
@@ -197,9 +215,12 @@ Result Client::Read(u64 generation, const std::string &path, u64 offset, void *b
         const auto count = std::min(size - static_cast<size_t>(actual), transfer_size);
         Io in{offset + actual, generation};
         u64 got = 0;
-        auto rc = serviceDispatchInOut(&service, 7, in, got,
-            .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_In, SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
-            .buffers = {{path.c_str(), path.size()+1}, {static_cast<u8*>(buf)+actual, count}});
+        const auto rc=RetryUsbRead(*this,generation,[&]() -> Result {
+            got=0;
+            return serviceDispatchInOut(&service, 7, in, got,
+                .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_In, SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
+                .buffers = {{path.c_str(), path.size()+1}, {static_cast<u8*>(buf)+actual, count}});
+        });
         if(R_FAILED(rc)) return rc;
         if(got > count) return Invalid;
         actual += got;
@@ -297,7 +318,8 @@ Result Client::PreviewPackage(u64 generation,const package_reference::Descriptor
     R_UNLESS(actual==size,Invalid);return 0;
 }
 Result Client::CreatePackageReference(u64 generation,const std::string& path,const NcmContentId& id,
-    const std::string& package,u64 package_size,u64 offset,u64 size,package_reference::Encoding encoding) {
+    const std::string& package,u64 package_size,u64 offset,u64 size,package_reference::Encoding encoding,bool& collision) {
+    collision=false;
     Status status{};R_TRY(Query(status));
     R_UNLESS(package_playback::Check(status,generation,encoding==package_reference::Encoding::Indexed)
              ==package_playback::Support::Ready,Unavailable);
@@ -319,7 +341,8 @@ Result Client::CreatePackageReference(u64 generation,const std::string& path,con
     u64 nonce{};randomGet(&nonce,sizeof(nonce));
     char temp_name[40];snprintf(temp_name,sizeof(temp_name),"/.nexus-link-%016llx.tmp",static_cast<unsigned long long>(nonce));
     const auto temp=shard+temp_name;
-    R_TRY(CreateFile(generation,temp,bytes.size()));
+    const auto created=CreateFile(generation,temp,bytes.size());
+    if(R_FAILED(created)){Log("link-usb-stage-create",created,0);return created;}
     bool owned=true;
     ON_SCOPE_EXIT(if(owned && R_SUCCEEDED(Check(generation))) {
         serviceDispatchIn(&service,12,generation,.buffer_attrs={SfBufferAttr_HipcMapAlias|SfBufferAttr_In},
@@ -329,7 +352,13 @@ Result Client::CreatePackageReference(u64 generation,const std::string& path,con
     std::array<u8,512> check{};u64 actual{};
     R_TRY(Read(generation,temp,0,check.data(),check.size(),actual));R_UNLESS(actual==check.size() && check==bytes,Invalid);
     // FAT rename fails if the final file already exists. Do not replace an unowned content file.
-    R_TRY(RenameNew(generation,temp,path));owned=false;return Flush(generation);
+    const auto moved=RenameNew(generation,temp,path);
+    if(R_FAILED(moved)){
+        collision=moved==MAKERESULT(140,1)||moved==MAKERESULT(2,2);
+        Log("link-usb-publish-rename",moved,0);
+        return moved;
+    }
+    owned=false;return Flush(generation);
 }
 Result Client::DeleteDumpTemporary(u64 generation,const std::string& path) {
     constexpr std::string_view root="/dumps/NSP/";

@@ -832,9 +832,16 @@ Result ApplyGameRemoval(ui::ProgressBox* p,const GameRemovalPlan& plan,GameRemov
         if(plan.item.kind==CleanupKind::Placeholder){Placeholder ph{};ph.target=plan.item.target;ph.generation=plan.item.generation;ph.size=plan.bytes;memcpy(&ph.id,&plan.item.content,16);R_TRY(RemovePlaceholder(ph));report.removed=1;report.bytes=plan.bytes;R_TRY(logline("REMOVED_PLACEHOLDER",HexId(&ph.id)));}
         else for(const auto& file:now.files){
             R_TRY(FileMatches(session,file));R_TRY(logline("DELETE",HexId(&file.id)));
-            if(plan.item.target==Target::Usb){nexus::Client c;R_TRY(c.DeleteRegistered(session.generation,file.path,file.size));}
-            else R_TRY(ncmContentStorageDelete(&session.storage,&file.id));
-            R_TRY(RemovedFileAbsent(session,file));
+            // Record the exact failed step without logging paths or replaying a delete.
+            const auto removed=[&]() -> Result {
+                if(plan.item.target==Target::Usb){nexus::Client c;return c.DeleteRegistered(session.generation,file.path,file.size);}
+                return ncmContentStorageDelete(&session.storage,&file.id);
+            }();
+            if(R_FAILED(removed))nexus::Log("delete-remove-file",removed,static_cast<u64>(plan.item.target));
+            R_TRY(removed);
+            const auto checked=RemovedFileAbsent(session,file);
+            if(R_FAILED(checked))nexus::Log("delete-check-absent",checked,static_cast<u64>(plan.item.target));
+            R_TRY(checked);
             ++report.removed;report.bytes+=file.size;R_TRY(logline("REMOVED",HexId(&file.id)));
             p->SetOverallTransfer(report.removed,std::max<size_t>(1,plan.files),"Removing reviewed game files"_nx,true);
         }
@@ -843,7 +850,9 @@ Result ApplyGameRemoval(ui::ProgressBox* p,const GameRemovalPlan& plan,GameRemov
             ReviewedPackage current;std::set<Id> members;
             R_TRY(InspectRemovalPackage(session.generation,pkg.path,current,members));R_UNLESS(current==pkg,Invalid);
             R_TRY(logline("DELETE_PACKAGE",pkg.path));nexus::Client usb;
-            R_TRY(usb.DeleteFileManagerEntry(session.generation,pkg.path,pkg.size,false,pkg.path));
+            const auto removed=usb.DeleteFileManagerEntry(session.generation,pkg.path,pkg.size,false,pkg.path);
+            if(R_FAILED(removed))nexus::Log("delete-remove-package",removed,report.removed);
+            R_TRY(removed);
             nexus::Info info{};const auto absent=usb.Stat(session.generation,pkg.path,info);
             R_UNLESS(absent==MissingUsb||absent==MAKERESULT(2,1),R_FAILED(absent)?absent:Invalid);
             ++report.removed;report.bytes+=pkg.size;R_TRY(logline("REMOVED_PACKAGE",pkg.path));

@@ -51,7 +51,7 @@ public:
     Result CreateFile(u64 generation,const std::string& path,u64 size);
     Result CreateDirectory(u64 generation,const std::string& path);
     Result CreatePackageReference(u64 generation,const std::string& path,const NcmContentId& id,
-        const std::string& package,u64 package_size,u64 offset,u64 size,package_reference::Encoding encoding);
+        const std::string& package,u64 package_size,u64 offset,u64 size,package_reference::Encoding encoding,bool& collision);
     Result RegisteredPackagePath(u64 generation,const std::string& registered,std::string& package);
     Result PreviewPackage(u64 generation,const package_reference::Descriptor&,u64 offset,void* data,size_t size);
     // Only an owned NSP dump's temporary folder/data file, never game content.

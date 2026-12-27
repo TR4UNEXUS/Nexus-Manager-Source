@@ -35,7 +35,7 @@ int main(){
  assert(registration::Compatible(current));
  assert(registration::ExplicitInstallTargetSupported(current));
  current.features=15;assert(registration::Compatible(current));
- for(auto result:{registration::SourceIncomplete,registration::SourceNotFound,registration::SourceRecordUnsupported,0x615u})assert(presentation::ContentReason(result));
+ for(auto result:{registration::SourceIncomplete,registration::SourceNotFound,registration::SourceRecordUnsupported,0x615u,0x805u,0x28cu,0x19c8cu})assert(presentation::ContentReason(result));
  current.reserved=1;assert(!registration::Compatible(current));
  puts("PASS: verified collision reuse; no overwrite/replay; I/O, hash, cleanup and compatibility failures stay closed.");
 }

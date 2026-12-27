@@ -183,7 +183,7 @@ int main(){
     Case();Reset();
     static_assert(nexus::hats::PcLibrarySequence(1)&&nexus::hats::PcLibrarySequence(2)&&nexus::hats::PcLibrarySequence(3));
     static_assert(nexus::hats::PcLibrarySequence(4)&&nexus::hats::PcLibrarySequence(5));
-    static_assert(!nexus::hats::PcLibrarySequence(0)&&!nexus::hats::PcLibrarySequence(6));
+    static_assert(nexus::hats::PcLibrarySequence(6)&&!nexus::hats::PcLibrarySequence(0)&&!nexus::hats::PcLibrarySequence(7));
     nexus::support::card_identity=R"({"product":"Nexus HATS","schema":1,"sequence":1,"version":"NX1","edition":"standard-hoc","atmosphere":"1.12.2","release_tag":"vNX1"})";
     scan_rc=nexus::registration::FirmwareUpdateRequired;
     DisplayUsbImport();App::Run();

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "nexus/release.hpp"
+#include "nexus/report_delivery.hpp"
 #include <switch.h>
 #include <string>
 #include <vector>
@@ -17,5 +18,5 @@ void StopStartupCheck();
 Result Check(sphaira::ui::ProgressBox*,Release&,std::string& detail);
 Result Install(sphaira::ui::ProgressBox*,const Release&,std::string& detail);
 Result FetchRepairCatalog(sphaira::ui::ProgressBox*,std::vector<u8>&,std::string& detail);
-Result SendDiagnosticReport(const std::string&,std::string& receipt,const std::atomic_bool& cancel);
+Result SendDiagnosticReport(const std::string&,std::string& receipt,const std::atomic_bool& cancel,ReportDelivery& delivery);
 }

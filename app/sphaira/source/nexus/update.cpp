@@ -207,7 +207,8 @@ Result FetchRepairCatalog(ProgressBox* p,std::vector<u8>& output,std::string& de
     output.assign(bytes.begin(),bytes.end());return 0;
 }
 
-Result SendDiagnosticReport(const std::string& payload,std::string& receipt,const std::atomic_bool& cancel){
+Result SendDiagnosticReport(const std::string& payload,std::string& receipt,const std::atomic_bool& cancel,ReportDelivery& delivery){
+    delivery=ReportDelivery::Network;
     receipt.clear();const std::string_view endpoint=reports::Endpoint;
     R_UNLESS(endpoint.starts_with("https://")&&endpoint.size()<512&&endpoint.find_first_of("@?#\r\n")==endpoint.npos&&payload.size()<=128*1024,Invalid);
     Network network;R_TRY(network.Open());R_TRY(romfsInit());ON_SCOPE_EXIT(romfsExit());
@@ -225,8 +226,16 @@ Result SendDiagnosticReport(const std::string& payload,std::string& receipt,cons
     curl_easy_setopt(handle,CURLOPT_WRITEFUNCTION,Write);curl_easy_setopt(handle,CURLOPT_WRITEDATA,&body);
     curl_easy_setopt(handle,CURLOPT_XFERINFOFUNCTION,+[](void* ptr,curl_off_t,curl_off_t,curl_off_t,curl_off_t)->int{return static_cast<Request*>(ptr)->Stopped()||!lifecycle::CanPoll();});
     curl_easy_setopt(handle,CURLOPT_XFERINFODATA,&request);curl_easy_setopt(handle,CURLOPT_NOPROGRESS,0L);
-    R_UNLESS(!request.Stopped()&&curl_easy_perform(handle)==CURLE_OK,Unavailable);
-    long code{};curl_easy_getinfo(handle,CURLINFO_RESPONSE_CODE,&code);R_UNLESS(code==200||code==201,Unavailable);
+    R_UNLESS(!request.Stopped(),Unavailable);
+    const auto sent=curl_easy_perform(handle);
+    if(sent==CURLE_PEER_FAILED_VERIFICATION||sent==CURLE_SSL_CACERT_BADFILE)
+        delivery=ReportDelivery::Certificate;
+    R_UNLESS(sent==CURLE_OK,Unavailable);
+    long code{};curl_easy_getinfo(handle,CURLINFO_RESPONSE_CODE,&code);
+    if(code==429||code==503)delivery=ReportDelivery::Busy;
+    if(code==413||code==422)delivery=ReportDelivery::Rejected;
+    R_UNLESS(code==200||code==201,Unavailable);
+    delivery=ReportDelivery::Receipt;
     receipt.assign(body.bytes.begin(),body.bytes.end());return 0;
 }
 Result Check(ProgressBox* p,Release& release,std::string& detail){

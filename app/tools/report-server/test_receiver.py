@@ -32,8 +32,11 @@ with tempfile.TemporaryDirectory(prefix='nexus-receiver-') as tmp:
  # Retention removes only receiver-owned report names, never unrelated files.
  unrelated=r.ROOT/'keep.txt';unrelated.write_text('keep')
  os.utime(r.ROOT/(identity+'.json'),(1,1));new=dict(sample,description='Second synthetic report.');r.store(json.dumps(new).encode());assert not (r.ROOT/(identity+'.json')).exists() and unrelated.read_text()=='keep'
- # Expiry also runs without a new upload.
- for f in r.ROOT.glob('*.json'):os.utime(f,(1,1))
- server.last_cleanup=0;server.service_actions();assert not list(r.ROOT.glob('*.json')) and unrelated.exists()
+ # Check idle expiry without racing the HTTP loop or requiring 60s of host uptime.
  server.shutdown();server.server_close();worker.join()
+ for f in r.ROOT.glob('*.json'):os.utime(f,(1,1))
+ server.last_cleanup=time.monotonic()
+ server.service_actions();assert list(r.ROOT.glob('*.json')) and unrelated.exists()
+ server.last_cleanup=time.monotonic()-61
+ server.service_actions();assert not list(r.ROOT.glob('*.json')) and unrelated.exists()
 print('PASS: receipt/deduplication, strict schema and private-field rejection, bounded HTTP bodies, private report storage, catalogue delivery and retention.')

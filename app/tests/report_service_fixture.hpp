@@ -16,6 +16,7 @@
 #include <yyjson.h>
 #include "nexus/problem_report_core.hpp"
 #include "nexus/report_observations.hpp"
+#include "nexus/report_delivery.hpp"
 #include "nexus/hats_identity.hpp"
 using u8=uint8_t;using u32=uint32_t;using u64=uint64_t;using s64=int64_t;using Result=uint32_t;
 constexpr Result Fault=123;
@@ -59,7 +60,17 @@ inline u64 armGetSystemTick(){return 123;}inline u64 armTicksToNs(u64 x){return 
 namespace routing_backup{struct Diagnostic{};struct Status{unsigned flags{1},last_result{};};}
 namespace support{
 using Bytes=std::vector<u8>;constexpr Result Missing=4;
+inline bool failModuleQuery{};
 struct Storage {
+ Result FileExists(const std::string& p,bool& present){present=disk.contains(p);return failModuleQuery?Fault:0;}
+ Result ListDirectories(const std::string& p,std::vector<std::string>& names){
+  std::set<std::string> dirs;
+  for(const auto& [path,data]:disk)if(path.starts_with(p+"/")){
+   const auto tail=path.substr(p.size()+1);
+   if(const auto pos=tail.find('/');pos!=tail.npos)dirs.insert(tail.substr(0,pos));
+  }
+  names.assign(dirs.begin(),dirs.end());return 0;
+ }
  Result Open(){return sd_failure?Fault:0;}
  Result Read(const std::string& p,size_t limit,Bytes& out){if(!disk.contains(p))return Missing;if(disk[p].size()>limit)return Invalid;out=disk[p];return 0;}
  Result List(const std::string& p,std::vector<std::string>& names){names.clear();for(auto&[key,val]:disk)if(key.starts_with(p+"/")&&key.find('/',p.size()+1)==key.npos)names.push_back(key.substr(p.size()+1));return 0;}
@@ -71,7 +82,9 @@ namespace reports{inline constexpr char Endpoint[]="https://reports.example.inva
 namespace updates{
 inline constexpr char Version[]="0.2.28";
 unsigned VersionCode(const char* s){return std::string(s)==Version?2028:0;}
-Result SendDiagnosticReport(const std::string& bytes,std::string& receipt,const std::atomic_bool& cancel){
+inline ReportDelivery simulateDelivery=ReportDelivery::Network;
+Result SendDiagnosticReport(const std::string& bytes,std::string& receipt,const std::atomic_bool& cancel,ReportDelivery& delivery){
+ delivery=simulateDelivery;
  ++sends;if(cancel||send_rc)return send_rc?send_rc:Fault;
  std::array<u8,32> h{};sha256CalculateHash(h.data(),bytes.data(),bytes.size());std::string id;constexpr char hex[]="0123456789abcdef";for(auto b:h){id+=hex[b>>4];id+=hex[b&15];}
  if(bad_receipt)id[0]=id[0]=='a'?'b':'a';receipt="{\"status\":\"stored\",\"id\":\""+id+"\"}";return 0;

@@ -25,6 +25,10 @@ constexpr const char* Choice="/switch/nexusmanager/problem-reports/choice.txt";
 constexpr const char* Receipt="/switch/nexusmanager/problem-reports/last-receipt.txt";
 std::mutex mutex;std::atomic_int preference{-2};std::set<std::string> seen;
 Thread thread{};bool started{},offered{};std::atomic_bool cancel{},finished{};
+using updates::ReportDelivery;
+std::atomic<ReportDelivery> last_delivery{ReportDelivery::Idle};
+std::atomic_bool manual_pending{};
+std::string last_attempt; // Accessed by the single upload worker, or after Join().
 std::atomic<Result> upload_result{};std::string last_receipt;std::chrono::steady_clock::time_point next_attempt{};
 std::atomic_bool resume_pending{};unsigned resume_reports{};bool crash_scanned{};
 u32 previous_battery{};bool previous_battery_valid{};std::time_t previous_battery_time{};
@@ -49,11 +53,35 @@ void ObserveModules(support::Storage& s){
     hats::Identity identity;
     if(hats::ReadIdentity(ReadText(s,hats::IdentityPath,16384),identity)){
         Log("report-hats-sequence",0,identity.sequence);Log("report-hats-edition",0,hats::EditionCode(identity.edition));
+        if(identity.has_components){
+            Log("report-pack-xenosphere",0,identity.xenosphere);
+            Log("report-pack-switchu",0,identity.switchu);
+        }
     }
-    std::vector<std::string> names;if(R_FAILED(s.List("/atmosphere/contents",names)))return;
-    unsigned count{};for(const auto& name:names){if(!Hex(name,16))continue;support::Bytes flag;
-        if(R_SUCCEEDED(s.Read("/atmosphere/contents/"+name+"/flags/boot2.flag",64,flag))){++count;if(count<=12){u64 id{};if(ParseNumber(name,id,16))Log("report-configured-module-id",0,id);}}}
-    Log("report-configured-module-count",0,count);
+    // The contents entries are title directories. Check only flag existence.
+    // Leave queue and crash file enumeration unchanged.
+    std::vector<std::string> names;
+    auto scan=s.ListDirectories("/atmosphere/contents",names);
+    std::array<u64,12> ids{};
+    unsigned count{};
+    if(R_SUCCEEDED(scan)){
+        for(const auto& name:names){
+            u64 id{};
+            if(!Hex(name,16)||!ParseNumber(name,id,16))continue;
+            bool present{};
+            scan=s.FileExists("/atmosphere/contents/"+name+"/flags/boot2.flag",present);
+            if(R_FAILED(scan))break;
+            if(!present)continue;
+            if(count<ids.size())ids[count]=id;
+            ++count;
+        }
+    }
+    if(R_FAILED(scan)){
+        Log("report-module-scan-failed",scan,0);
+    }else{
+        for(unsigned i=0;i<count&&i<ids.size();++i)Log("report-configured-module-id",0,ids[i]);
+        Log("report-configured-module-count",0,count);
+    }
     support::Bytes hoc;const auto rc=s.Read("/atmosphere/kips/hoc.kip",2*1024*1024,hoc);Log("report-hoc-file-query",rc,R_SUCCEEDED(rc));
     // These are configured files, not proof that a module is running.
 }
@@ -92,18 +120,41 @@ bool QueuedPayload(const std::string& payload,bool& manual){
 }
 Result UploadOne(){
     support::Storage s;R_TRY(s.Open());std::vector<std::string> names;R_TRY(s.List(Root,names));std::sort(names.begin(),names.end());
+    // A rejected or unreadable file must not prevent the rest of the queue
+    // from draining. Keep unconfirmed files and send at most one per poll.
+    const auto cursor=std::upper_bound(names.begin(),names.end(),last_attempt);
+    std::rotate(names.begin(),cursor,names.end());
+    bool damaged=false;
     for(const auto& name:names){
-        if(!QueueName(name))continue;if(cancel.load()||!lifecycle::CanPoll())return Unavailable;
-        support::Bytes bytes;const auto path=std::string(Root)+"/"+name;R_TRY(s.Read(path,MaxReport,bytes));const std::string payload(bytes.begin(),bytes.end());bool manual{};
-        if(!QueuedPayload(payload,manual)||Digest(payload)!=name.substr(0,64))continue;
+        if(!QueueName(name))continue;
+        if(cancel.load()||!lifecycle::CanPoll())return Unavailable;
+        support::Bytes bytes;
+        const auto path=std::string(Root)+"/"+name;
+        if(R_FAILED(s.Read(path,MaxReport,bytes))){damaged=true;continue;}
+        const std::string payload(bytes.begin(),bytes.end());bool manual{};
+        if(!QueuedPayload(payload,manual)||Digest(payload)!=name.substr(0,64)){damaged=true;continue;}
         if(preference.load()!=1&&!manual)continue;
-        std::string receipt;R_TRY(updates::SendDiagnosticReport(payload,receipt,cancel));
+        last_attempt=name;
+        std::string receipt;
+        ReportDelivery delivery{ReportDelivery::Network};
+        const auto sent=updates::SendDiagnosticReport(payload,receipt,cancel,delivery);
+        if(R_FAILED(sent)){
+            if(!cancel.load()&&lifecycle::CanPoll())last_delivery=delivery;
+            return sent;
+        }
+        last_delivery=ReportDelivery::Receipt;
         auto* doc=yyjson_read(receipt.data(),receipt.size(),0);R_UNLESS(doc,Invalid);ON_SCOPE_EXIT(yyjson_doc_free(doc));
         auto* root=yyjson_doc_get_root(doc);auto* id=yyjson_obj_get(root,"id");auto* state=yyjson_obj_get(root,"status");
         R_UNLESS(yyjson_is_str(id)&&std::string_view(yyjson_get_str(id),yyjson_get_len(id))==name.substr(0,64)&&yyjson_is_str(state)&&std::string_view(yyjson_get_str(state),yyjson_get_len(state))=="stored",Invalid);
-        const auto record=name.substr(0,64)+"\n";R_TRY(s.Write(Receipt,{record.begin(),record.end()}));R_TRY(s.Remove(path));
+        last_delivery=ReportDelivery::Storage;
+        const auto record=name.substr(0,64)+"\n";
+        R_TRY(s.Write(Receipt,{record.begin(),record.end()}));
+        R_TRY(s.Remove(path));
+        last_delivery=ReportDelivery::Idle;
         std::scoped_lock lock(mutex);last_receipt=name.substr(0,64);return 0;
-    }return 0;
+    }
+    last_delivery=damaged?ReportDelivery::Storage:ReportDelivery::Idle;
+    return 0;
 }
 void CollectIdleObservations(){
     if(preference.load()!=1||cancel.load()||!lifecycle::CanPoll())return;
@@ -156,18 +207,36 @@ void QueueFailure(const char* kind,Result result){
     std::scoped_lock lock(mutex);const auto key=std::string(kind)+"-"+std::to_string(result)+"-"+std::to_string(diagnostics::CurrentGame());if(seen.size()>=16||seen.contains(key))return;
     std::string preview;const auto rc=Capture(kind,result,"",preview,true);if(R_SUCCEEDED(rc))seen.insert(key);Log("RC1-report-queued",rc,result);
 }
-Result QueueManual(const std::string& description,std::string& preview){std::scoped_lock lock(mutex);return Capture("manual",0,description,preview);}
-Result ClearQueued(){Stop();std::scoped_lock lock(mutex);support::Storage s;R_TRY(s.Open());std::vector<std::string> names;R_TRY(s.List(Root,names));for(const auto& name:names)if(QueueName(name))R_TRY(s.Remove(std::string(Root)+"/"+name));return 0;}
+Result QueueManual(const std::string& description,std::string& preview){
+    std::scoped_lock lock(mutex);
+    R_TRY(Capture("manual",0,description,preview));
+    manual_pending=true;
+    return 0;
+}
+Result ClearQueued(){Stop();std::scoped_lock lock(mutex);support::Storage s;R_TRY(s.Open());std::vector<std::string> names;R_TRY(s.List(Root,names));for(const auto& name:names)if(QueueName(name))R_TRY(s.Remove(std::string(Root)+"/"+name));last_delivery=ReportDelivery::Idle;last_attempt.clear();manual_pending=false;return 0;}
 std::string Status(){
     const auto pref=Preference();std::scoped_lock lock(mutex);std::string text=pref==1?"Automatic reporting: on"_nx:"Automatic reporting: off"_nx;
     support::Storage s;if(R_SUCCEEDED(s.Open())){std::vector<std::string> names;if(R_SUCCEEDED(s.List(Root,names)))text+="\n"+std::string("Reports waiting: "_nx)+std::to_string(std::count_if(names.begin(),names.end(),[](const auto& n){return QueueName(n);}));
         const auto receipt=ReadText(s,Receipt,80);if(receipt.size()==65&&Hex(std::string_view(receipt).substr(0,64),64))text+="\n\n"+std::string("Last uploaded report: "_nx)+receipt;}
+    switch(last_delivery.load()){
+        case ReportDelivery::Certificate:text+="\n\n"+std::string("Could not verify the report server. Check the date and time on your Switch. Manager will retry later."_nx);break;
+        case ReportDelivery::Network:text+="\n\n"+std::string("Could not reach the report server. Your report is saved and Manager will retry when idle."_nx);break;
+        case ReportDelivery::Busy:text+="\n\n"+std::string("The report server is busy. Manager will retry later."_nx);break;
+        case ReportDelivery::Rejected:text+="\n\n"+std::string("The server declined one report. It is still on the SD card. Other reports can still upload."_nx);break;
+        case ReportDelivery::Receipt:text+="\n\n"+std::string("The server did not confirm the report. It will stay on the SD card until confirmed."_nx);break;
+        case ReportDelivery::Storage:text+="\n\n"+std::string("Manager could not read or save a report. Check the SD card and available space."_nx);break;
+        case ReportDelivery::Idle:break;
+    }
     return text;
 }
 void Poll(bool idle){
     if(!idle&&started)cancel=true;
     if(started&&finished.load(std::memory_order_acquire)){Join();if(!last_receipt.empty()){sphaira::App::Notify("Diagnostic report uploaded"_nx);last_receipt.clear();}next_attempt=std::chrono::steady_clock::now()+std::chrono::seconds(R_FAILED(upload_result.load())?120:30);}
-    if(!idle||started||!Configured()||!lifecycle::CanPoll()||std::chrono::steady_clock::now()<next_attempt)return;
+    if(!idle||started||!Configured()||!lifecycle::CanPoll())return;
+    // A fresh manual report should not wait for the empty-queue poll timer.
+    // Keep the retry delay after a failed submission.
+    if(manual_pending.exchange(false)&&R_SUCCEEDED(upload_result.load()))next_attempt={};
+    if(std::chrono::steady_clock::now()<next_attempt)return;
     Preference();cancel=false;finished=false;auto rc=sphaira::utils::CreateThread(&thread,Worker,nullptr,128*1024);
     if(R_SUCCEEDED(rc)){rc=threadStart(&thread);if(R_FAILED(rc))threadClose(&thread);else started=true;}
     if(R_FAILED(rc))next_attempt=std::chrono::steady_clock::now()+std::chrono::minutes(2);

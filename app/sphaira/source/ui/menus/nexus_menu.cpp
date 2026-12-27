@@ -890,7 +890,7 @@ static bool ShowManagerChanges(bool automatic){
         if(std::string_view(seen)==nexus::updates::Version)return false;
     }
     const auto text=std::string("What’s new in Nexus Manager "_nx)+nexus::updates::Version+"\n\n"+
-        "Direct Play can now link games when an old HOME icon is left behind. Network folders show when game files are being checked. Use A for options, Y to select files and X to review an install."_nx;
+        "USB reads and imports can recover from short interruptions. Direct Play checks existing links before reusing them. Installs wait longer when HOME is busy. Reports show startup modules, clearer errors and upload status."_nx;
     PushIdleNotice(text,"Close"_nx,[](auto){ini_puts("updates","seen",nexus::updates::Version,settings);});
     return true;
 }

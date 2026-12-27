@@ -136,8 +136,12 @@ Result GetApplicationRecords(u64 id, std::vector<ncm::ContentStorageRecord>& out
 Result PushLaunchVersion(u64 id, u32 version) {
     auto rc = avmInitialize();
     // Only retry opening the session. A failed write must never be replayed.
-    for (int attempt = 0; rc == MAKERESULT(21,3) && attempt < 3; ++attempt) {
-        svcSleepThread(100'000'000LL << attempt);
+    // HOME can still hold a service slot after the record was saved.
+    // Wait at most 2.2 seconds in total, and only for a busy service.
+    constexpr s64 delays_ms[]{100,200,400,500,500,500};
+    for (const auto delay : delays_ms) {
+        if (rc != MAKERESULT(21,3)) break;
+        svcSleepThread(delay * 1'000'000LL);
         rc = avmInitialize();
     }
     if (R_FAILED(rc)) {

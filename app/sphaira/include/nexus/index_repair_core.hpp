@@ -109,6 +109,24 @@ inline std::string Live(size_t i){return std::string(Folder)+"/"+Names[i];}
 template<class IO> bool Match(IO& io,const Snapshot& s){
     for(size_t i=0;i<3;++i){Image f;if(!io.Read(Live(i),f) || f!=s[i])return false;}return true;
 }
+// Only import opts into short lock retries. Never retry the entire publication:
+// a previous map may already have moved. After waiting, revalidate ownership,
+// the exact source bytes and absence of the destination before the next rename.
+template<class IO> bool MoveIndex(IO& io,const Journal& j,size_t i,const std::string& from,
+                                  const std::string& to,const Image& expected){
+    if(io.Rename(from,to))return true;
+    if constexpr(requires { io.WaitForIndexLock(i,0u); }){
+        for(unsigned attempt=0;io.WaitForIndexLock(i,attempt);++attempt){
+            if(!io.Check())return false;
+            Image current;
+            if(!io.Read(Pending,current) || !current.exists || current.data!=EncodeJournal(j))return false;
+            if(!io.Read(from,current) || current!=expected || !io.Read(to,current) || current.exists)return false;
+            if(!io.Check())return false;
+            if(io.Rename(from,to))return true;
+        }
+    }
+    return false;
+}
 // Journal + verified originals are committed BEFORE any live file is moved.
 // Only these three exact names are touched. No directory enumeration/deletion.
 // There is no filesystem-wide atomic rename: a pending journal explicitly
@@ -130,8 +148,8 @@ template<class IO> bool Publish(IO& io,const Journal& j){
     for(size_t i:{2u,1u,0u}){
         if(j.after[i]==j.before[i])continue;
         Image now;if(!io.Check() || !io.Read(Live(i),now) || now!=j.before[i])return false;
-        if(now.exists && !io.Rename(Live(i),stage+"/moved-"+Names[i]))return false;
-        if(j.after[i].exists && !io.Rename(stage+"/new-"+Names[i],Live(i)))return false;
+        if(now.exists && !MoveIndex(io,j,i,Live(i),stage+"/moved-"+Names[i],j.before[i]))return false;
+        if(j.after[i].exists && !MoveIndex(io,j,i,stage+"/new-"+Names[i],Live(i),j.after[i]))return false;
         if(!io.Commit())return false;
     }
     return Match(io,j.after) && io.Rename(Pending,stage+"/completed.bin") && io.Commit();
@@ -153,8 +171,8 @@ template<class IO> bool Restore(IO& io,const Journal& j){
             if(staged.exists ? staged!=j.before[i] : !io.WriteNew(restore,j.before[i].data))return false;
             if(!io.Commit())return false;
         }
-        if(now.exists && !io.Rename(Live(i),stage+"/replaced-"+Names[i]))return false;
-        if(j.before[i].exists && !io.Rename(restore,Live(i)))return false;
+        if(now.exists && !MoveIndex(io,j,i,Live(i),stage+"/replaced-"+Names[i],now))return false;
+        if(j.before[i].exists && !MoveIndex(io,j,i,restore,Live(i),j.before[i]))return false;
         if(!io.Commit())return false;
     }
     return Match(io,j.before) && io.Rename(Pending,stage+"/rolled-back.bin") && io.Commit();

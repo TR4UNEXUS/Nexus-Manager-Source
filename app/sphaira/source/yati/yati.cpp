@@ -1280,6 +1280,7 @@ Result Yati::InstallNcaInternal(std::span<TikCollection> tickets, NcaCollection&
     if(reuse_existing_usb_only){
         if(diagnostic)diagnostic->text="A required installed file is missing from USB: "_nx+nca.name+
             "\nChoose a normal install to restore missing files. Formatting the drive erases game files; tickets and links cannot recover them. No game files were copied or deleted."_nx;
+        nexus::Log("install-usb-required-file-absent",Result_YatiNcaNotFound);
         return Result_YatiNcaNotFound;
     }
     if (config.skip_if_already_installed || config.ticket_only) {
@@ -1379,6 +1380,7 @@ Result Yati::InstallNcaInternal(std::span<TikCollection> tickets, NcaCollection&
     if (R_FAILED(t_data.GetResults())) {
         log_write("some reads failed, waking threads: %s\n", nca.name.c_str());
         log_write("returning due to fail: %s\n", nca.name.c_str());
+        if(t_data.GetResults()==Result_NcaBadMagic)nexus::Log("install-content-header-invalid",Result_NcaBadMagic);
         nexus::Log("install-worker-data",t_data.GetResults(),t_data.GetWriteOffset());
         nexus::Log("install-worker-read",t_data.read_result.load(),t_data.read_offset);
         nexus::Log("install-worker-decompress",t_data.decompress_result.load(),t_data.decompress_offset);
@@ -1411,6 +1413,7 @@ Result Yati::InstallNcaInternal(std::span<TikCollection> tickets, NcaCollection&
         const void* expected=nca.has_expected_hash ? static_cast<const void*>(nca.expected_hash) : &nca.content_id;
         if(!t_data.source_hash.Matches(expected,nca.has_expected_hash?32:16,&nca.converted_hash,nullptr,nca.source_digest)) {
             if(diagnostic)diagnostic->Set(nexus::install::Failure::Hash,nca.name,diagnostic_title);
+            nexus::Log("install-source-expected-bytes",0,nca.header.size);
             nexus::Log("install-source-hash-mismatch",Result_YatiInvalidNcaSha256,t_data.GetWriteOffset());
             return Result_YatiInvalidNcaSha256;
         }
@@ -1848,34 +1851,50 @@ Result Yati::PublishPackageMember(const NcaCollection& nca) {
     const auto path=nexusapp::CanonicalUsbContentPath(nca.content_id);
     nexus::Info info{};const auto existing=usb.Stat(usb_generation,path,info);
     if(existing==MAKERESULT(140,205) || existing==MAKERESULT(2,1)) {
-        R_TRY(usb.CreatePackageReference(usb_generation,path,nca.content_id,linked_package,linked_package_size,nca.offset,nca.header.size,nca.link_encoding));
-        R_TRY(usb.Stat(usb_generation,path,info));R_UNLESS(!info.directory && info.size==nca.header.size,nexus::Invalid);
+        bool collision{};
+        const auto created=usb.CreatePackageReference(usb_generation,path,nca.content_id,linked_package,linked_package_size,nca.offset,nca.header.size,nca.link_encoding,collision);
+        if(!collision){R_TRY(created);}
+        R_TRY(usb.Check(usb_generation));
+        const auto check=usb.Stat(usb_generation,path,info);
+        if(collision&&(check==MAKERESULT(140,205)||check==MAKERESULT(2,1))){
+            nexus::Log("link-usb-existing-unreadable",created,0);
+            if(diagnostic)diagnostic->text="An existing USB entry could not be read. Check that the original game folder is still in place, then refresh your USB library. No existing link was replaced."_nx;
+            return created;
+        }
+        R_TRY(check);R_UNLESS(!info.directory && info.size==nca.header.size,nexus::Invalid);
+        if(!collision)return destination->EnsureRegistered(nca.content_id,nca.header.size);
+        // Another writer may have published between Stat and RenameNew.
+        // Require the same backing file and all normal reuse checks below.
+        std::string owner;
+        R_TRY(usb.RegisteredPackagePath(usb_generation,path,owner));
+        R_UNLESS(owner==linked_package,created);
+        nexus::Log("link-usb-recheck-existing",0,nca.header.size);
     } else {
         R_TRY(existing);R_UNLESS(!info.directory && info.size==nca.header.size,nexus::Invalid);
-        if(nca.sampled_source) {
-            // An earlier install may already own the canonical path. Verify
-            // that its routed header and data samples agree before reuse.
-            R_TRY(nexus::quick_link::Compare(info.size,
-                [&](u64 at,void* buf,size_t length) -> Result {
-                    return ReadSourceExact(buf,nca.offset+static_cast<s64>(at),length);
-                },
-                [&](u64 at,void* buf,size_t length) -> Result {
-                    u64 actual{};
-                    R_TRY(usb.Read(usb_generation,path,at,buf,length,actual));
-                    return actual==length ? 0 : nexus::Invalid;
-                },Result_YatiInvalidNcaSha256));
-            R_TRY(usb.Check(usb_generation));
-        } else {
-            Sha256Context hash{};sha256ContextCreate(&hash);std::vector<u8> buffer(1024*1024);
-            for(u64 offset=0;offset<info.size;) {
-                R_TRY(pbox->ShouldExitResult());
-                const auto count=std::min<u64>(buffer.size(),info.size-offset);u64 actual{};
-                R_TRY(usb.Read(usb_generation,path,offset,buffer.data(),count,actual));R_UNLESS(actual==count,nexus::Invalid);
-                sha256ContextUpdate(&hash,buffer.data(),count);offset+=count;
-            }
-            u8 digest[32];sha256ContextGetHash(&hash,digest);
-            R_UNLESS(!memcmp(digest,nca.source_digest,sizeof(digest)),Result_YatiInvalidNcaSha256);
+    }
+    if(nca.sampled_source) {
+        // An earlier install may already own the canonical path. Verify
+        // that its routed header and data samples agree before reuse.
+        R_TRY(nexus::quick_link::Compare(info.size,
+            [&](u64 at,void* buf,size_t length) -> Result {
+                return ReadSourceExact(buf,nca.offset+static_cast<s64>(at),length);
+            },
+            [&](u64 at,void* buf,size_t length) -> Result {
+                u64 actual{};
+                R_TRY(usb.Read(usb_generation,path,at,buf,length,actual));
+                return actual==length ? 0 : nexus::Invalid;
+            },Result_YatiInvalidNcaSha256));
+        R_TRY(usb.Check(usb_generation));
+    } else {
+        Sha256Context hash{};sha256ContextCreate(&hash);std::vector<u8> buffer(1024*1024);
+        for(u64 offset=0;offset<info.size;) {
+            R_TRY(pbox->ShouldExitResult());
+            const auto count=std::min<u64>(buffer.size(),info.size-offset);u64 actual{};
+            R_TRY(usb.Read(usb_generation,path,offset,buffer.data(),count,actual));R_UNLESS(actual==count,nexus::Invalid);
+            sha256ContextUpdate(&hash,buffer.data(),count);offset+=count;
         }
+        u8 digest[32];sha256ContextGetHash(&hash,digest);
+        R_UNLESS(!memcmp(digest,nca.source_digest,sizeof(digest)),Result_YatiInvalidNcaSha256);
     }
     return destination->EnsureRegistered(nca.content_id,nca.header.size);
 }
@@ -1885,7 +1904,10 @@ Result Yati::InstallNca(std::span<TikCollection> tickets, NcaCollection& nca) {
     nca.header_size_issue=nexus::install::HeaderSizeIssue::None;
     log_write("in install nca\n");
     pbox->NewTransfer(nca.name);
-    if (!nca.has_expected_hash) R_UNLESS(nexus::compat::ContentName(nca.name,&nca.content_id), Result_YatiNcaNotFound);
+    if (!nca.has_expected_hash && !nexus::compat::ContentName(nca.name,&nca.content_id)) {
+        nexus::Log("install-content-name-invalid",Result_YatiNcaNotFound);
+        return Result_YatiNcaNotFound;
+    }
     if(!linked_package.empty())return VerifyPackageMember(tickets,nca);
 
     // Internal worker threads have joined before diagnostics are updated.
@@ -1956,10 +1978,14 @@ Result Yati::FindContent(const NcmPackagedContentInfo& packed, u64 owner,
     const container::Collections& collections, const container::CollectionEntry*& found) {
     found=nullptr;
     const auto& info=packed.info;
+    const auto missing=[&](const char* step) -> Result {
+        nexus::Log(step,Result_YatiNcaNotFound,static_cast<u64>(info.content_type));
+        return Result_YatiNcaNotFound;
+    };
     for (const auto& entry:collections) {
         NcmContentId id{};
         if (nexus::compat::ContentName(entry.name,&id) && !memcmp(&id,&info.content_id,sizeof(id))) {
-            R_UNLESS(!found,Result_YatiNcaNotFound); // ambiguous duplicate, never pick first
+            R_UNLESS(!found,missing("install-duplicate-content")); // ambiguous duplicate, never pick first
             found=&entry;
         }
     }
@@ -1968,7 +1994,7 @@ Result Yati::FindContent(const NcmPackagedContentInfo& packed, u64 owner,
     // fallback is intentionally for small, uncompressed NCA entries only.
     u64 expected_size{};ncmContentInfoSizeToU64(&info,&expected_size);
     R_UNLESS(!source->IsStream() && expected_size>=sizeof(nca::Header) && expected_size<=16*1024*1024,
-        Result_YatiNcaNotFound);
+        missing("install-required-content-missing"));
     int expected_type=-1;
     switch (info.content_type) {
         case NcmContentType_Program: expected_type=nca::ContentType_Program;break;
@@ -1976,14 +2002,14 @@ Result Yati::FindContent(const NcmPackagedContentInfo& packed, u64 owner,
         case NcmContentType_HtmlDocument: expected_type=nca::ContentType_Manual;break;
         case NcmContentType_LegalInformation: expected_type=nca::ContentType_Manual;break;
         case NcmContentType_Data: expected_type=nca::ContentType_Data;break;
-        default: return Result_YatiNcaNotFound;
+        default: return missing("install-required-content-missing");
     }
     std::vector<u8> buffer(1024*1024);
     for (const auto& entry:collections) {
         NcmContentId ignored{};
         if (entry.size!=s64(expected_size) || !nexus::compat::ContentName(entry.name,&ignored,false)) continue;
-        R_UNLESS(entry.offset>=0 && entry.offset<=INT64_MAX-entry.size,Result_YatiNcaNotFound);
-        R_UNLESS(alias_candidates_left && alias_bytes_left>=expected_size,Result_YatiNcaNotFound);
+        R_UNLESS(entry.offset>=0 && entry.offset<=INT64_MAX-entry.size,missing("install-content-range-invalid"));
+        R_UNLESS(alias_candidates_left && alias_bytes_left>=expected_size,missing("install-alias-search-limit"));
         --alias_candidates_left;alias_bytes_left-=expected_size;
         pbox->NewTransfer("Verify missing content: "_nx+entry.name);
         Sha256Context hash;sha256ContextCreate(&hash);
@@ -2008,10 +2034,10 @@ Result Yati::FindContent(const NcmPackagedContentInfo& packed, u64 owner,
         if (!candidate) continue;
         u8 digest[32];sha256ContextGetHash(&hash,digest);
         if (memcmp(digest,packed.hash,sizeof(digest))) continue;
-        R_UNLESS(!found,Result_YatiNcaNotFound);
+        R_UNLESS(!found,missing("install-duplicate-content"));
         found=&entry;
     }
-    R_UNLESS(found,Result_YatiNcaNotFound);
+    R_UNLESS(found,missing("install-required-content-missing"));
     log_write("Verified NCA filename alias: %s -> %s\n",found->name.c_str(),utils::hexIdToStr(info.content_id).str);
     R_SUCCEED();
 }
@@ -2673,6 +2699,7 @@ Result ReadLinkedPackage(Yati& yati,const LinkedPackageSource& part,container::C
     }
     if(!nexus::install::HasRecognizedMetadata(entries)) {
         if(yati.diagnostic)yati.diagnostic->Set(nexus::install::Failure::Metadata);
+        nexus::Log("install-link-metadata-missing",Result_YatiNcaNotFound);
         return Result_YatiNcaNotFound;
     }
     return 0;
@@ -2923,7 +2950,7 @@ Result InstallInternal(ui::ProgressBox* pbox, source::Base* source, const contai
     }
 
     if(override.reuse_existing_usb_only){
-        R_UNLESS(!cnmts.empty(),Result_YatiNcaNotFound);
+        if(cnmts.empty()){nexus::Log("install-metadata-missing",Result_YatiNcaNotFound);return Result_YatiNcaNotFound;}
         std::vector<u32> versions(cnmts.size());std::vector<bool> selected(cnmts.size());
         // Complete the read-only preflight for ALL base/update/DLC records in
         // this package before importing a ticket or publishing any mapping.
@@ -3092,7 +3119,7 @@ Result InstallInternalStream(ui::ProgressBox* pbox, source::Base* source, contai
         end=std::max(end,entry.offset+entry.size);
     }
     R_TRY(source->FinishRead(end));
-    R_UNLESS(!cnmts.empty(),Result_YatiNcaNotFound);
+    if(cnmts.empty()){nexus::Log("install-metadata-missing",Result_YatiNcaNotFound);return Result_YatiNcaNotFound;}
     pbox->TransferEvent("Upload complete. Checking content metadata before registration."_nx);
 
     // Bind every streamed digest to its full CNMT hash/expanded size before
@@ -3896,7 +3923,7 @@ Result LinkUsbPackageSet(ui::ProgressBox* pbox,const std::vector<LinkedPackageSo
             }
             container::Collections{}.swap(directories[i]);
         }
-        R_UNLESS(!rows.empty(),Result_YatiNcaNotFound);
+        if(rows.empty()){nexus::Log("install-link-list-empty",Result_YatiNcaNotFound);return Result_YatiNcaNotFound;}
         R_TRY(ApplyLinkedFamily(*yati,packages,rows,family,tickets));
         if(yati->network_sd_links){
             std::vector<ncm::ContentStorageRecord> registered;
@@ -4020,6 +4047,7 @@ Result InstallFromCollections(ui::ProgressBox* pbox, source::Base* source, const
     }
     if(!(override.cartridge_members && source->IsStream()) && !nexus::install::HasRecognizedMetadata(prepared)) {
         if(override.diagnostic)override.diagnostic->Set(nexus::install::Failure::Metadata);
+        nexus::Log("install-metadata-missing",Result_YatiNcaNotFound);
         return Result_YatiNcaNotFound;
     }
     const auto result=source->IsStream()?InstallInternalStream(pbox,source,prepared,override):InstallInternal(pbox,source,prepared,override);

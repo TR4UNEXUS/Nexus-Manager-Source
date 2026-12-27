@@ -118,9 +118,28 @@ struct Disk {
         if(generation&&!Ok(usb.Check(generation))){step="checking the connected USB drive"_nx;return false;}
         return true;
     }
+    // 25 + 50 + 100 + 200 ms per busy mapping. No delay for other errors.
+    bool WaitForIndexLock(size_t index,unsigned attempt){
+        if(rc!=FsError_TargetLocked)return false;
+        if(attempt>=4){nexus::Log("import-index-still-locked",rc,index);return false;}
+        if(!attempt)nexus::Log("import-index-rename-busy",rc,index);
+        svcSleepThread(25000000LL<<attempt);
+        rc=0;
+        return true;
+    }
     bool Read(const std::string& name,Image& out){
         step="reading an import backup or routing index"_nx;
-        out={};FsFile f{};auto r=fsFsOpenFile(&sd,Path(name).value,FsOpenMode_Read,&f);if(r==Missing)return true;if(!Ok(r))return false;
+        out={};FsFile f{};const Path path(name);
+        auto r=fsFsOpenFile(&sd,path.value,FsOpenMode_Read,&f);
+        if(r==FsError_TargetLocked){
+            nexus::Log("import-index-read-busy",r,0);
+            for(unsigned n=0;n<4 && r==FsError_TargetLocked;++n){
+                svcSleepThread(25000000LL<<n);
+                r=fsFsOpenFile(&sd,path.value,FsOpenMode_Read,&f);
+            }
+        }
+        if(r==Missing)return true;
+        if(!Ok(r))return false;
         s64 size{};r=fsFileGetSize(&f,&size);u64 got{};
         if(R_SUCCEEDED(r)&&(size<0||static_cast<u64>(size)>core::MaxJournal))r=nexus::Invalid;
         if(R_SUCCEEDED(r)){out.data.resize(size);r=fsFileRead(&f,0,out.data.data(),out.data.size(),FsReadOption_None,&got);}
@@ -136,7 +155,7 @@ struct Disk {
     bool Begin(const std::string& name){step="creating the import backup directory"_nx;return Ok(fsFsCreateDirectory(&sd,Path(name).value));}
     bool Directory(const std::string& name){step="checking the import backup directory"_nx;FsDirEntryType type{};const auto r=fsFsGetEntryType(&sd,Path(name).value,&type);return r==Missing?Begin(name):(Ok(r)&&type==FsDirEntryType_Dir);}
     bool Commit(){step="committing the import backup to SD"_nx;return Ok(fsFsCommit(&sd));}
-    bool Rename(const std::string& from,const std::string& to){step="publishing the import recovery marker"_nx;return Ok(fsFsRenameFile(&sd,Path(from).value,Path(to).value));}
+    bool Rename(const std::string& from,const std::string& to){step="saving the USB game list or its recovery record"_nx;return Ok(fsFsRenameFile(&sd,Path(from).value,Path(to).value));}
     void Activated(){} // Outer import journal already owns recovery.
     bool Indexes(Snapshot& out){for(size_t i=0;i<3;++i)if(!Read(nexus::repair::Live(i),out[i]))return false;return true;}
     bool MetaRead(const core::Key& raw,Image& out){

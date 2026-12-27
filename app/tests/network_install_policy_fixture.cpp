@@ -18,7 +18,7 @@ using u8=std::uint8_t;using u32=std::uint32_t;using u64=std::uint64_t;using s32=
 #define R_SUCCEED() return 0
 #define ON_SCOPE_EXIT(...) ((void)0)
 void log_write(const char*,...){}
-namespace nexus {constexpr Result Invalid=123;void Log(const char*,Result,u64){}}
+namespace nexus {constexpr Result Invalid=123;void Log(const char*,Result,u64=0){}}
 constexpr Result Result_YatiNcaNotFound=124;
 enum {NcmContentMetaType_Unknown=0,NcmContentMetaType_Application=0x80,NcmContentMetaType_Patch=0x81,NcmContentMetaType_AddOnContent=0x82,NcmContentMetaType_DataPatch=0x84,NcmContentInstallType_Full=0,NcmContentType_Meta=0,NcmContentType_Control=3};
 struct NcmContentMetaKey{u64 id{};u32 version{};u8 type{};};
@@ -55,7 +55,8 @@ Result dispatchRecords(Session* session,u32 cmd,s32 offset,s32& count,BufferArgs
 unsigned opens{},writes{};u32 last{};
 unsigned busy_opens{},waits{};Result open_error{},write_error{};
 Result avmInitialize(){++opens;if(busy_opens){--busy_opens;return 0x615;}return open_error;}
-void svcSleepThread(s64){++waits;}
+s64 waited_ns{};
+void svcSleepThread(s64 ns){++waits;waited_ns+=ns;}
 Result avmPushLaunchVersion(u64,u32 v){++writes;last=v;return write_error;}
 // PUSH_VERSION
 // HOME_VERSION
@@ -155,11 +156,14 @@ int main(){
         ns::busy_opens=2;
         assert(!InstallLaunchVersion(100,input,5) && ns::waits==2 && ns::writes==3);
         ns::busy_opens=4;
-        assert(InstallLaunchVersion(100,input,5)==0x615 && ns::waits==5 && ns::writes==3);
+        assert(!InstallLaunchVersion(100,input,5) && ns::waits==6 && ns::writes==4);
+        ns::busy_opens=7;ns::waited_ns=0;
+        assert(InstallLaunchVersion(100,input,5)==0x615 && ns::waits==12 && ns::writes==4);
+        assert(ns::waited_ns==2200000000LL);
         ns::open_error=99;
-        assert(InstallLaunchVersion(100,input,5)==99 && ns::waits==5 && ns::writes==3);
+        assert(InstallLaunchVersion(100,input,5)==99 && ns::waits==12 && ns::writes==4);
         ns::open_error=0;ns::write_error=0x615;
-        assert(InstallLaunchVersion(100,input,5)==0x615 && ns::waits==5 && ns::writes==4);
+        assert(InstallLaunchVersion(100,input,5)==0x615 && ns::waits==12 && ns::writes==5);
         ns::write_error=0;
         installed.clear();
     }

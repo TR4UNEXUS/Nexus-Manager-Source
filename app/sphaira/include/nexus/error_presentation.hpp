@@ -16,6 +16,12 @@ constexpr const char* ContentReason(std::uint32_t result) {
         return "No complete game records were found on the selected source. Refresh Installed games and check its storage location before retrying."_nx;
     if(result==registration::SourceRecordUnsupported)
         return "This game has a content record Manager cannot move safely yet. The original files were kept; send a problem report for review."_nx;
+    if(result==registration::ContentAlreadyExists)
+        return "This content already exists and Manager could not confirm it matches. Check the existing game in Installed games before retrying. Keep your original files."_nx;
+    if(result==(140u|(1u<<9)))
+        return "The USB drive already has an entry with this name. Refresh the library and check the existing entry before trying again."_nx;
+    if(result==(140u|(206u<<9)))
+        return "The USB drive is busy. Close any game or app using it and wait for transfers to finish before trying again."_nx;
     if(result==0x615)
         return "A system service has no free connection slots. Close other apps and restart before retrying. The report records which step failed."_nx;
     if(result==registration::MetadataConflict)

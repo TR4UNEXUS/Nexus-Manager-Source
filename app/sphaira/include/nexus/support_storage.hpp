@@ -25,11 +25,25 @@ public:
     }
     Result Directory(const std::string& name){Path p(name);FsDirEntryType t{};auto rc=fsFsGetEntryType(&sd,p.value,&t);if(rc==Missing)return fsFsCreateDirectory(&sd,p.value);R_TRY(rc);R_UNLESS(t==FsDirEntryType_Dir,Invalid);return 0;}
     Result Remove(const std::string& name){Path p(name);auto rc=fsFsDeleteFile(&sd,p.value);R_UNLESS(!rc||rc==Missing,rc);return fsFsCommit(&sd);}
+    Result FileExists(const std::string& name,bool& present){
+        present=false;Path p(name);FsDirEntryType type{};
+        const auto rc=fsFsGetEntryType(&sd,p.value,&type);
+        if(rc==Missing)return 0;
+        R_TRY(rc);present=type==FsDirEntryType_File;return 0;
+    }
     Result List(const std::string& name,std::vector<std::string>& names){
-        names.clear();Path p(name);FsDir dir{};auto rc=fsFsOpenDirectory(&sd,p.value,FsDirOpenMode_ReadFiles,&dir);if(rc==Missing)return 0;R_TRY(rc);ON_SCOPE_EXIT(fsDirClose(&dir));
+        return ListEntries(name,names,FsDirOpenMode_ReadFiles);
+    }
+    Result ListDirectories(const std::string& name,std::vector<std::string>& names){
+        return ListEntries(name,names,FsDirOpenMode_ReadDirs);
+    }
+private:
+    Result ListEntries(const std::string& name,std::vector<std::string>& names,u32 mode){
+        names.clear();Path p(name);FsDir dir{};auto rc=fsFsOpenDirectory(&sd,p.value,mode,&dir);if(rc==Missing)return 0;R_TRY(rc);ON_SCOPE_EXIT(fsDirClose(&dir));
         for(;;){std::array<FsDirectoryEntry,8> entries{};s64 n{};R_TRY(fsDirRead(&dir,&n,entries.size(),entries.data()));R_UNLESS(n>=0&&n<=s64(entries.size()),Invalid);if(!n)return 0;
             for(s64 i=0;i<n;++i){R_UNLESS(memchr(entries[i].name,0,sizeof(entries[i].name)),Invalid);names.emplace_back(entries[i].name);R_UNLESS(names.size()<=4096,Invalid);}}
     }
+public:
     // Callers keep a separate valid revision. Only the app-owned target and its
     // staging file are replaced; no routing indexes or user game paths are used.
     Result Write(const std::string& name,const Bytes& bytes){
