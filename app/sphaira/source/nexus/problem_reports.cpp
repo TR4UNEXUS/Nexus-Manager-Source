@@ -89,8 +89,16 @@ Result Capture(const char* kind,Result result,const std::string& description,std
     R_UNLESS(Configured()&&Kind(kind),Unavailable);R_UNLESS(Description(description),Invalid);support::Storage s;R_TRY(s.Open());R_TRY(support::Folders(s,"problem-reports"));
     std::vector<std::string> names;R_TRY(s.List(Root,names));R_UNLESS(size_t(std::count_if(names.begin(),names.end(),[](const auto& n){return QueueName(n);}))<MaxQueued,Unavailable);
     std::string firmware;
-    {Client diagnostics;const auto rc=diagnostics.ReportSnapshot(firmware);Log("report-live-snapshot",rc,armTicksToNs(armGetSystemTick()));
-     if(R_FAILED(rc)){firmware=ReadText(s,"/atmosphere/logs/usb_storage_status.txt",128*1024);firmware+="\nusb_live_snapshot_current=0\n";}}
+    {
+        Client diagnostics;
+        const auto rc=diagnostics.ReportSnapshot(firmware);
+        Log("report-live-snapshot",rc,armTicksToNs(armGetSystemTick()));
+        const auto status_file=ReadText(s,"/atmosphere/logs/usb_storage_status.txt",128*1024);
+        if(R_FAILED(rc))firmware.clear();
+        const auto counters=LastUsbCounters(firmware,status_file);
+        if(R_FAILED(rc))firmware=status_file+"\nusb_live_snapshot_current=0\n";
+        if(!counters.empty())firmware+="\n"+counters;
+    }
     routing_backup::Diagnostic details{};static_cast<void>(sphaira::nexusapp::QueryConsoleRoutingBackupDiagnostic(details));
     ObserveEnvironment();ObserveModules(s);Log("report-game-context",0,diagnostics::CurrentGame());Log("report-origin",0,automatic?1:0);
     const auto manager=ReadText(s,"/switch/nexusmanager/nexus.log",1100*1024);

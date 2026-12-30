@@ -133,7 +133,7 @@ Result GetApplicationRecords(u64 id, std::vector<ncm::ContentStorageRecord>& out
     }
 }
 
-Result PushLaunchVersion(u64 id, u32 version) {
+Result OpenLaunchVersionSession(u64 id) {
     auto rc = avmInitialize();
     // Only retry opening the session. A failed write must never be replayed.
     // HOME can still hold a service slot after the record was saved.
@@ -148,8 +148,13 @@ Result PushLaunchVersion(u64 id, u32 version) {
         nexus::Log("install-open-launch-version-service", rc, id);
         return rc;
     }
+    return 0;
+}
+
+Result PushLaunchVersion(u64 id, u32 version) {
+    R_TRY(OpenLaunchVersionSession(id));
     ON_SCOPE_EXIT(avmExit());
-    rc = avmPushLaunchVersion(id, version);
+    const auto rc = avmPushLaunchVersion(id, version);
     if (R_FAILED(rc)) nexus::Log("install-write-launch-version", rc, id);
     return rc;
 }

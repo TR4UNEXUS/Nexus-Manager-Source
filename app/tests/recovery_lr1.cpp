@@ -17,7 +17,12 @@ int main(){
    if(hole==3)maps.titles.erase(records[0].key.id);
    if(hole==4)maps.mappings[records[0].key.id][0]=nexus::repair::Id{99};
    snapshot=nexus::repair::Encode(maps);for(unsigned i=0;i<3;++i)disk[nexus::repair::Live(i)]=snapshot[i].data;
+   const auto untouched=disk;bool missing=false;
+   const auto inspect=InspectUsbRecordRouting(&p,generation,records[0].key,infos,missing);
+   if(hole==4)assert(R_FAILED(inspect)&&!missing);
+   else assert(!inspect&&missing);
    assert(R_FAILED(CheckUsbRecordRouting(&p,generation,records[0].key,infos)));
+   assert(disk==untouched);
  }
  disk=valid;assert(R_FAILED(CheckUsbRecordRouting(&p,generation+1,records[0].key,infos)));
  nexus::repair::Snapshot snapshot;for(unsigned i=0;i<3;++i)snapshot[i]={true,disk.at(nexus::repair::Live(i))};

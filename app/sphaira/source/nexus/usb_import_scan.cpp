@@ -1,3 +1,4 @@
+#include "nexus/library_text.hpp"
 #include "nexus/localize.hpp"
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/usb_import_scan.hpp"
@@ -47,7 +48,7 @@ using Key=std::tuple<u64,u32,u8>;
 Id ContentId(const NcmContentId& id){Id result{};std::memcpy(result.data(),&id,result.size());return result;}
 Key MetaKey(const NcmContentMetaKey& key){return {key.id,key.version,key.type};}
 std::string TitleId(u64 id){char text[17]{};std::snprintf(text,sizeof(text),"%016llX",static_cast<unsigned long long>(id));return text;}
-std::string SafeName(std::string name){for(auto& c:name)if(static_cast<unsigned char>(c)<32||c==127)c=' ';return name;}
+std::string SafeName(std::string_view name){return nexus::librarytext::Display(name);}
 struct File {NcmContentId id{};std::string path;u64 size{};};
 struct HeaderInfo {FsRightsId rights{};u64 size{};u8 type{};bool valid{};};
 bool SameKey(const NcmContentMetaKey& a,const NcmContentMetaKey& b){return MetaKey(a)==MetaKey(b)&&a.install_type==b.install_type;}

@@ -264,36 +264,52 @@ struct ThreadData {
         return &m_uevent_progres;
     }
 
-    void SetReadResult(Result result) {
-        read_result = result;
+    // Store the original error before advertising EOF. Otherwise another
+    // worker may mistake a failed input for a complete, short file.
+    enum class Failure { None, Read, Decompress, Write, Control };
+    std::atomic<Failure> failed{Failure::None};
+    std::atomic<Result> control_result{};
 
-        // wake up decompress thread as it may be waiting on data that never comes.
-        condvarWakeOne(std::addressof(can_decompress));
-
-        if (R_FAILED(result)) {
-            ueventSignal(GetDoneEvent());
+    Result ErrorAt(Failure stage) const volatile {
+        switch(stage) {
+            case Failure::Read: return read_result.load();
+            case Failure::Decompress: return decompress_result.load();
+            case Failure::Write: return write_result.load();
+            case Failure::Control: return control_result.load();
+            default: return 0;
         }
     }
 
-    void SetDecompressResult(Result result) {
-        decompress_result = result;
-
-        // wake up write thread as it may be waiting on data that never comes.
-        condvarWakeOne(std::addressof(can_write));
-
-        if (R_FAILED(result)) {
-            ueventSignal(GetDoneEvent());
+    void RecordFailure(Failure stage, Result result) {
+        if (R_SUCCEEDED(result)) return;
+        auto previous = Failure::None;
+        if (failed.compare_exchange_strong(previous, stage)) return;
+        // A generic availability check can race the actual USB I/O result.
+        // Prefer the latter, but never replace a content or integrity error.
+        const auto prior = ErrorAt(previous);
+        if ((prior == nexus::Unavailable || prior == MAKERESULT(140,0)) &&
+            (result == MAKERESULT(140,208) || result == MAKERESULT(140,401))) {
+            failed.compare_exchange_strong(previous, stage);
         }
     }
 
-    void SetWriteResult(Result result) {
-        write_result = result;
-
-        // wake up decompress thread as it may be waiting on data that never comes.
-        condvarWakeOne(std::addressof(can_decompress_write));
-
-        ueventSignal(GetDoneEvent());
+    void Abort(Result result) {
+        control_result = result;
+        RecordFailure(Failure::Control, result);
+        WakeAllThreads();
     }
+
+    void Finish(Failure stage, std::atomic<Result>& value, std::atomic_bool& running, Result result) {
+        value = result;
+        RecordFailure(stage, result);
+        running = false;
+        WakeAllThreads();
+        if (R_FAILED(result) || stage == Failure::Write) ueventSignal(GetDoneEvent());
+    }
+
+    void SetReadResult(Result result) { Finish(Failure::Read, read_result, read_running, result); }
+    void SetDecompressResult(Result result) { Finish(Failure::Decompress, decompress_result, decompress_running, result); }
+    void SetWriteResult(Result result) { Finish(Failure::Write, write_result, write_running, result); }
 
     Result Read(void* buf, s64 size, u64* bytes_read);
 
@@ -301,14 +317,12 @@ struct ThreadData {
         buf.resize(size);
 
         mutexLock(std::addressof(read_mutex));
-        if (!read_buffers.ringbuf_free()) {
-            if (!write_running) {
-                R_SUCCEED();
-            }
+        ON_SCOPE_EXIT(mutexUnlock(std::addressof(read_mutex)));
+        while (!read_buffers.ringbuf_free()) {
+            R_TRY(GetResults());
+            R_UNLESS(decompress_running, Result_YatiInvalidNcaReadSize);
             R_TRY(condvarWait(std::addressof(can_read), std::addressof(read_mutex)));
         }
-
-        ON_SCOPE_EXIT(mutexUnlock(std::addressof(read_mutex)));
         R_TRY(GetResults());
         read_buffers.ringbuf_push(buf, off);
         return condvarWakeOne(std::addressof(can_decompress));
@@ -316,15 +330,16 @@ struct ThreadData {
 
     Result GetDecompressBuf(std::vector<u8>& buf_out, s64& off_out) {
         mutexLock(std::addressof(read_mutex));
-        if (!read_buffers.ringbuf_size()) {
+        ON_SCOPE_EXIT(mutexUnlock(std::addressof(read_mutex)));
+        while (!read_buffers.ringbuf_size()) {
+            R_TRY(GetResults());
             if (!read_running) {
-                buf_out.resize(0);
+                R_TRY(GetResults());
+                buf_out.clear();
                 R_SUCCEED();
             }
             R_TRY(condvarWait(std::addressof(can_decompress), std::addressof(read_mutex)));
         }
-
-        ON_SCOPE_EXIT(mutexUnlock(std::addressof(read_mutex)));
         R_TRY(GetResults());
         read_buffers.ringbuf_pop(buf_out, off_out);
         return condvarWakeOne(std::addressof(can_read));
@@ -337,14 +352,12 @@ struct ThreadData {
         }
 
         mutexLock(std::addressof(write_mutex));
-        if (!write_buffers.ringbuf_free()) {
-            if (!decompress_running) {
-                R_SUCCEED();
-            }
+        ON_SCOPE_EXIT(mutexUnlock(std::addressof(write_mutex)));
+        while (!write_buffers.ringbuf_free()) {
+            R_TRY(GetResults());
+            R_UNLESS(write_running, Result_YatiInvalidNcaReadSize);
             R_TRY(condvarWait(std::addressof(can_decompress_write), std::addressof(write_mutex)));
         }
-
-        ON_SCOPE_EXIT(mutexUnlock(std::addressof(write_mutex)));
         R_TRY(GetResults());
         write_buffers.ringbuf_push(buf, 0);
         return condvarWakeOne(std::addressof(can_write));
@@ -352,15 +365,16 @@ struct ThreadData {
 
     Result GetWriteBuf(std::vector<u8>& buf_out, s64& off_out) {
         mutexLock(std::addressof(write_mutex));
-        if (!write_buffers.ringbuf_size()) {
+        ON_SCOPE_EXIT(mutexUnlock(std::addressof(write_mutex)));
+        while (!write_buffers.ringbuf_size()) {
+            R_TRY(GetResults());
             if (!decompress_running) {
-                buf_out.resize(0);
+                R_TRY(GetResults());
+                buf_out.clear();
                 R_SUCCEED();
             }
             R_TRY(condvarWait(std::addressof(can_write), std::addressof(write_mutex)));
         }
-
-        ON_SCOPE_EXIT(mutexUnlock(std::addressof(write_mutex)));
         R_TRY(GetResults());
         write_buffers.ringbuf_pop(buf_out, off_out);
         return condvarWakeOne(std::addressof(can_decompress_write));
@@ -530,19 +544,20 @@ struct Yati {
 
 auto ThreadData::GetResults() volatile -> Result {
     R_TRY(yati->pbox->ShouldExitResult());
-    R_TRY(read_result.load());
-    R_TRY(decompress_result.load());
-    R_TRY(write_result.load());
-    R_SUCCEED();
+    return ErrorAt(failed.load());
 }
 
 void ThreadData::WakeAllThreads() {
+    // Synchronize with each condition check so a worker cannot miss the
+    // final wake between testing the predicate and going to sleep.
+    mutexLock(std::addressof(read_mutex));
     condvarWakeAll(std::addressof(can_read));
     condvarWakeAll(std::addressof(can_decompress));
+    mutexUnlock(std::addressof(read_mutex));
+
+    mutexLock(std::addressof(write_mutex));
     condvarWakeAll(std::addressof(can_decompress_write));
     condvarWakeAll(std::addressof(can_write));
-
-    mutexUnlock(std::addressof(read_mutex));
     mutexUnlock(std::addressof(write_mutex));
 }
 
@@ -604,8 +619,6 @@ Result HasRequiredTicket(const nca::Header& header, std::span<TikCollection> tik
 // read thread reads all data from the source, it also handles
 // parsing ncz headers, sections and reading ncz blocks
 Result Yati::readFuncInternal(ThreadData* t) {
-    ON_SCOPE_EXIT( t->read_running = false; );
-
     // the main buffer which data is read into.
     std::vector<u8> buf;
     // workaround ncz block reading ahead. if block isn't found, we usually
@@ -706,10 +719,9 @@ Result Yati::readFuncInternal(ThreadData* t) {
 // decompress thread handles decrypting / modifying the nca header, decompressing ncz
 // and calculating the running sha256.
 Result Yati::decompressFuncInternal(ThreadData* t) {
-    ON_SCOPE_EXIT( t->decompress_running = false; );
-
     // only used for ncz files.
     auto dctx = ZSTD_createDCtx();
+    R_UNLESS(dctx,Result_YatiInvalidNczZstdError);
     ON_SCOPE_EXIT(ZSTD_freeDCtx(dctx));
     const auto chunk_size = ZSTD_DStreamOutSize();
     const ncz::Section* ncz_section{};
@@ -950,8 +962,10 @@ Result Yati::decompressFuncInternal(ThreadData* t) {
                 if (compressed) {
                     log_write("[NCZ] COMPRESSED block\n");
                     ZSTD_inBuffer input = { buffer.data(), buffer.size(), 0 };
-                    while (input.pos < input.size) {
+                    bool drain=false;
+                    while (input.pos < input.size || drain) {
                         R_TRY(t->GetResults());
+                        const auto previous=input.pos;
 
                         inflate_buf.resize(inflate_offset + chunk_size);
                         ZSTD_outBuffer output = { inflate_buf.data() + inflate_offset, chunk_size, 0 };
@@ -963,6 +977,8 @@ Result Yati::decompressFuncInternal(ThreadData* t) {
                         }
                         R_UNLESS(!ZSTD_isError(res), Result_YatiInvalidNczZstdError);
                         zstd_remaining=res;
+                        R_UNLESS(output.pos || previous!=input.pos || input.pos==input.size,Result_YatiInvalidNczZstdError);
+                        drain=res && output.pos==output.size;
 
                         t->decompress_offset += output.pos;
                         R_UNLESS(t->decompress_offset<=t->write_size, Result_YatiInvalidNczZstdError);
@@ -1009,8 +1025,6 @@ Result Yati::decompressFuncInternal(ThreadData* t) {
 
 // write thread writes data to the nca placeholder.
 Result Yati::writeFuncInternal(ThreadData* t) {
-    ON_SCOPE_EXIT( t->write_running = false; );
-
     std::vector<u8> buf;
     buf.reserve(t->max_buffer_size);
     const auto is_file_based_emummc = !destination->IsUsb() && App::IsFileBaseEmummc();
@@ -1334,10 +1348,20 @@ Result Yati::InstallNcaInternal(std::span<TikCollection> tickets, NcaCollection&
     R_TRY(threadStart(std::addressof(t_read)));
     ON_SCOPE_EXIT(threadWaitForExit(std::addressof(t_read)));
 
-    R_TRY(threadStart(std::addressof(t_decompress)));
+    // If a later thread cannot start, unblock the earlier ones before
+    // the scope guards join them. No consumer exists to drain their queues.
+    const auto start_next = [&](Thread& thread) -> Result {
+        const auto result = threadStart(std::addressof(thread));
+        if (R_FAILED(result)) {
+            t_data.Abort(result);
+            source->SignalCancel();
+        }
+        return result;
+    };
+    R_TRY(start_next(t_decompress));
     ON_SCOPE_EXIT(threadWaitForExit(std::addressof(t_decompress)));
 
-    R_TRY(threadStart(std::addressof(t_write)));
+    R_TRY(start_next(t_write));
     ON_SCOPE_EXIT(threadWaitForExit(std::addressof(t_write)));
 
     const auto waiter_progress = waiterForUEvent(t_data.GetProgressEvent());
@@ -1346,7 +1370,9 @@ Result Yati::InstallNcaInternal(std::span<TikCollection> tickets, NcaCollection&
 
     for (;;) {
         s32 idx;
-        if (R_FAILED(waitMulti(&idx, UINT64_MAX, waiter_progress, waiter_cancel, waiter_done))) {
+        const auto wait_result = waitMulti(&idx, UINT64_MAX, waiter_progress, waiter_cancel, waiter_done);
+        if (R_FAILED(wait_result)) {
+            t_data.Abort(wait_result);
             break;
         }
 
@@ -1360,9 +1386,13 @@ Result Yati::InstallNcaInternal(std::span<TikCollection> tickets, NcaCollection&
 
     // wait for all threads to close.
     log_write("waiting for threads to close\n");
+    bool cancelled = false;
     while (t_data.IsAnyRunning()) {
-        if(R_FAILED(t_data.GetResults()))source->SignalCancel();
-        t_data.WakeAllThreads();
+        if (!cancelled && R_FAILED(t_data.GetResults())) {
+            cancelled = true;
+            source->SignalCancel();
+            t_data.WakeAllThreads();
+        }
         pbox->Yield();
 
         if (R_FAILED(waitSingleHandle(t_read.handle, 1000))) {
@@ -1376,19 +1406,27 @@ Result Yati::InstallNcaInternal(std::span<TikCollection> tickets, NcaCollection&
     }
     log_write("threads closed\n");
 
-    // if any of the threads failed, wake up all threads so they can exit.
-    if (R_FAILED(t_data.GetResults())) {
-        log_write("some reads failed, waking threads: %s\n", nca.name.c_str());
-        log_write("returning due to fail: %s\n", nca.name.c_str());
-        if(t_data.GetResults()==Result_NcaBadMagic)nexus::Log("install-content-header-invalid",Result_NcaBadMagic);
-        nexus::Log("install-worker-data",t_data.GetResults(),t_data.GetWriteOffset());
+    const auto result = t_data.GetResults();
+    if (R_FAILED(result)) {
+        if(result == Result_NcaBadMagic) nexus::Log("install-content-header-invalid", result);
+        // Report the origin before the other stages propagate the same result.
+        const auto stage = t_data.failed.load();
+        if(result == t_data.ErrorAt(stage)) {
+            switch(stage) {
+                case ThreadData::Failure::Read: nexus::Log("install-worker-first-read",result,t_data.read_offset); break;
+                case ThreadData::Failure::Decompress: nexus::Log("install-worker-first-decompress",result,t_data.decompress_offset); break;
+                case ThreadData::Failure::Write: nexus::Log("install-worker-first-write",result,t_data.GetWriteOffset()); break;
+                case ThreadData::Failure::Control: nexus::Log("install-worker-control",result); break;
+                default: break;
+            }
+        }
+        nexus::Log("install-worker-data",result,t_data.GetWriteOffset());
         nexus::Log("install-worker-read",t_data.read_result.load(),t_data.read_offset);
         nexus::Log("install-worker-decompress",t_data.decompress_result.load(),t_data.decompress_offset);
         nexus::Log("install-worker-write",t_data.write_result.load(),t_data.GetWriteOffset());
         nexus::Log("install-worker-expected-bytes",0,t_data.GetWriteSize());
-        return t_data.GetResults();
+        return result;
     }
-    R_TRY(t_data.GetResults());
     // A successful worker result alone must not promote a truncated write.
     if(!t_data.GetWriteSize()||t_data.GetWriteOffset()!=t_data.GetWriteSize()){
         nexus::Log("install-short-output",Result_YatiInvalidNcaSha256,t_data.GetWriteOffset());
@@ -1651,22 +1689,35 @@ Result Yati::RefreshNetworkApproval(std::span<TikCollection> tickets,NcaCollecti
 }
 
 Result Yati::VerifyPackageMember(std::span<TikCollection> tickets,NcaCollection& nca) {
-    NcmContentId named{};
+    const auto fail=[&](const char* stage, Result rc, const char* message) -> Result {
+        nexus::Log(stage,rc,static_cast<u64>(nca.type));
+        if(diagnostic && diagnostic->text.empty())diagnostic->text=std::string(message)+"\n"+nca.name;
+        return rc;
+    };
     const bool block=nca.name.ends_with(".ncz");
-    R_UNLESS(nexus::compat::ContentName(nca.name,&named,true) && !memcmp(&named,&nca.content_id,sizeof(named)) &&
-        nca.offset>=0 && nca.size>=s64(sizeof(nca::Header)) && nca.offset<=INT64_MAX-nca.size && u64(nca.offset)<=linked_package_size &&
-        u64(nca.size)<=linked_package_size-u64(nca.offset),nexus::Invalid);
+    R_UNLESS(nexus::compat::LinkedNameMatches(nca.name,&nca.content_id,nca.verified_alias,
+             nca.has_expected_hash?nca.expected_hash:nullptr,nca.expected_size),
+             fail("link-member-name",nexus::Invalid,"This file does not match the game's file list."_nx));
+    R_UNLESS(nca.offset>=0 && nca.size>=s64(sizeof(nca::Header)) && nca.offset<=INT64_MAX-nca.size && u64(nca.offset)<=linked_package_size &&
+        u64(nca.size)<=linked_package_size-u64(nca.offset),
+        fail("link-member-range",nexus::Invalid,"This file extends beyond the package. Check the original file."_nx));
     nca::Header encrypted{};
     R_TRY(ReadSourceExact(&encrypted,nca.offset,sizeof(encrypted)));
-    R_TRY(nca::DecryptHeader(&encrypted,keys,nca.header));
+    const auto decoded=nca::DecryptHeader(&encrypted,keys,nca.header);
+    if(R_FAILED(decoded))return fail("link-member-header",decoded,"The file header could not be read."_nx);
     R_UNLESS(nca.header.IsValid() && nca.header.size>=sizeof(encrypted) && nca.header.size<=INT64_MAX &&
-        (block || nca.header.size==u64(nca.size)) && (!nca.has_expected_hash || nca.expected_size==nca.header.size),nexus::Invalid);
+        (block || nca.header.size==u64(nca.size)) && (!nca.has_expected_hash || nca.expected_size==nca.header.size),
+        fail("link-member-size",nexus::Invalid,"The file size does not match the package information."_nx));
     R_UNLESS(nca.header.distribution_type==nca::DistributionType_System ||
-        nca.header.distribution_type==nca::DistributionType_GameCard,nexus::Invalid);
+        nca.header.distribution_type==nca::DistributionType_GameCard,
+        fail("link-member-kind",nexus::Invalid,"This package format is not supported."_nx));
     // Quick add registers the bytes as supplied. Full check retains the original
     // header and digest checks. Both paths use the same rights and CNMT parsing.
     R_UNLESS(!network_sd_links || !block,nexus::Invalid);
-    bool raw_quick=quick_link && !block;
+    bool raw_quick=quick_link && !block && !nca.verified_alias;
+    if(nca.verified_alias)nexus::Log("link-member-verified-name",0,nca.expected_size);
+    if(raw_quick || nca.verified_alias)R_UNLESS(nexusapp::HeaderType(nca.type,nca.header.content_type),
+        fail("link-member-type",nexus::Invalid,"The file type does not match the game list in this package."_nx));
     if(network_sd_links && StreamedNetworkType(nca.type)){
         const auto signature=nca::VerifyFixedKey(nca.header,false);
         if(R_FAILED(signature)){
@@ -1692,26 +1743,28 @@ Result Yati::VerifyPackageMember(std::span<TikCollection> tickets,NcaCollection&
             raw_quick=false;
         }
     }
-    R_TRY(CheckReuseTicket(nca.header,tickets));
+    const auto rights=CheckReuseTicket(nca.header,tickets);
+    if(R_FAILED(rights))return fail("link-member-permission",rights,"The Switch could not confirm the permission for this file."_nx);
     R_TRY(CheckOriginalPackageLayout(nca,nca.header.size));
     nexus::package_reference::Descriptor descriptor{};
-    R_UNLESS(nexus::package_reference::Encode(linked_package,linked_package_size,nca.offset,nca.header.size,&named,nca.link_encoding,descriptor),nexus::Invalid);
+    R_UNLESS(nexus::package_reference::Encode(linked_package,linked_package_size,nca.offset,nca.header.size,&nca.content_id,nca.link_encoding,descriptor),
+        fail("link-member-reference",nexus::Invalid,"Check the package path and the file size."_nx));
     if(nca.link_encoding==nexus::package_reference::Encoding::Sidecar){
         ui::ProgressScope verifying(pbox,0,10000);
         pbox->NewTransfer("Checking game files"_nx);
         return VerifyGameIndex(nca,descriptor);
     }
-    if(raw_quick) R_UNLESS(nexusapp::HeaderType(nca.type,nca.header.content_type),nexus::Invalid);
     if(raw_quick && nca.type!=NcmContentType_Meta && nca.link_encoding==nexus::package_reference::Encoding::Raw) {
         // Compare the source with the firmware view. The
         // parsed CNMT still binds required member names, types and sizes.
-        R_TRY(nexus::quick_link::Compare(nca.header.size,
+        const auto compared=nexus::quick_link::Compare(nca.header.size,
             [&](u64 at,void* buf,size_t length) -> Result {
                 return ReadSourceExact(buf,nca.offset+static_cast<s64>(at),length);
             },
             [&](u64 at,void* buf,size_t length) -> Result {
                 return PreviewMember(nca,descriptor,at,buf,length);
-            },Result_YatiInvalidNcaSha256));
+            },Result_YatiInvalidNcaSha256);
+        if(R_FAILED(compared))return fail("link-member-compare",compared,"The linked file could not be matched to the original. Check the drive and retry."_nx);
         if(!network_sd_links){R_TRY(linked_reader.Check(usb_generation));}
         else nexus::Log("sdnet-range-check-ok",0,nca.header.size);
         nca.sampled_source=true;
@@ -1724,7 +1777,7 @@ Result Yati::VerifyPackageMember(std::span<TikCollection> tickets,NcaCollection&
     // Delegate only the full sequential read to the trusted paired PC.
     // The console still parses the real package and verifies its own CNMT,
     // rights, settings and actual reader route. A bool/pass is never accepted.
-    if(pc_scan && StreamedNetworkType(nca.type) && !block && nca.has_expected_hash && nca.header.size>=nexus::pcscan::Minimum &&
+    if(pc_scan && !nca.verified_alias && StreamedNetworkType(nca.type) && !block && nca.has_expected_hash && nca.header.size>=nexus::pcscan::Minimum &&
        nca.link_encoding==nexus::package_reference::Encoding::Raw){
         const auto it=pc_scan->aliases.find(linked_package);
         R_UNLESS(it!=pc_scan->aliases.end() && it->second<pc_scan->parts.size() &&
@@ -1783,7 +1836,8 @@ Result Yati::VerifyPackageMember(std::span<TikCollection> tickets,NcaCollection&
         sha256ContextGetHash(&hash,nca.source_digest);
     }
     if(!raw_quick) R_UNLESS(!memcmp(nca.source_digest,&nca.content_id,sizeof(nca.content_id)) &&
-        (!nca.has_expected_hash || !memcmp(nca.source_digest,nca.expected_hash,32)),Result_YatiInvalidNcaSha256);
+        (!nca.has_expected_hash || !memcmp(nca.source_digest,nca.expected_hash,32)),
+        fail("link-member-digest",Result_YatiInvalidNcaSha256,"The file data does not match the game. Check the original package."_nx));
     nca.skipped=true;
     return 0;
 }
@@ -2707,8 +2761,9 @@ Result ReadLinkedPackage(Yati& yati,const LinkedPackageSource& part,container::C
 
 // Verify that HOME's existing record still has readable backing content.
 // Check metadata and file lengths only; adding DLC must never rehash a base game.
-Result PresentLinkedRecord(Yati& yati,const ncm::ContentStorageRecord& record,bool& present) {
-    present=false;
+Result PresentLinkedRecord(Yati& yati,const ncm::ContentStorageRecord& record,
+                           const CnmtCollection* selected,bool& present,bool& relink) {
+    present=false;relink=false;
     const bool sd=record.storage_id==NcmStorageId_SdCard;
     if(!sd && record.storage_id!=NcmStorageId_BuiltInUser)return 0;
     auto& db=yati.ncm_db[sd];
@@ -2746,7 +2801,31 @@ Result PresentLinkedRecord(Yati& yati,const ncm::ContentStorageRecord& record,bo
         }
         if(!all_native && !all_usb)return 0;
     }
-    if(all_usb && !all_native)R_TRY(nexusapp::CheckUsbRecordRouting(yati.pbox,yati.usb_generation,record.key,infos));
+    if(all_usb && !all_native){
+        bool missing{};
+        const auto checked=nexusapp::InspectUsbRecordRouting(yati.pbox,yati.usb_generation,record.key,infos,missing);
+        if(R_FAILED(checked)){
+            if(checked==nexus::Invalid && yati.diagnostic)
+                yati.diagnostic->text="The saved USB links could not be confirmed. Open Repair USB games to review them. Your files have been kept."_nx;
+            return checked;
+        }
+        if(missing){
+            // Only re-publish an exact, explicitly selected record. An update
+            // alone cannot authorize changing the base or another game's link.
+            if(!selected || !nexus::SameMetaKey(record.key,selected->key)){
+                if(yati.diagnostic)yati.diagnostic->text="A required USB link is missing. Select the original base and update together, or open Repair USB games."_nx;
+                return nexus::library::Incomplete;
+            }
+            NcmContentId current{};
+            R_TRY(ncmContentMetaDatabaseGetContentIdByType(&db,&current,&record.key,NcmContentType_Meta));
+            if(std::memcmp(&current,&selected->content_id,sizeof(current))){
+                if(yati.diagnostic)yati.diagnostic->text="This package differs from the installed version. The existing links have been kept."_nx;
+                return nexus::registration::MetadataConflict;
+            }
+            relink=true;
+            return 0;
+        }
+    }
     present=all_native||all_usb;
     return 0;
 }
@@ -2813,12 +2892,17 @@ Result ApplyLinkedFamily(Yati& yati,const std::vector<LinkedPackageSource>& pack
     // Cache only this operation's observations, on the pinned mount. Missing
     // files belonging to unrelated DLC do not block adding a different part.
     std::vector<ncm::ContentStorageRecord> live;
+    std::set<size_t> relink_records;
     for(const auto& record:home) {
         const bool application=record.key.type==NcmContentMetaType_Application && record.key.id==family.application;
         const bool patch=record.key.type==NcmContentMetaType_Patch;
         const bool addon=record.key.type==NcmContentMetaType_AddOnContent && needed_add_ons.contains(record.key.id);
         if(!application && !patch && !addon && !chosen.contains({record.key.type,record.key.id}))continue;
-        bool present{};R_TRY(trace("sd-link-check-existing",PresentLinkedRecord(yati,record,present),record.key.id));
+        const auto choice=chosen.find({record.key.type,record.key.id});
+        const auto* selected=choice==chosen.end()?nullptr:&rows[choice->second.index].meta;
+        bool present{},relink{};
+        R_TRY(trace("sd-link-check-existing",PresentLinkedRecord(yati,record,selected,present,relink),record.key.id));
+        if(relink)relink_records.insert(choice->second.index);
         if(!present)continue;
         live.push_back(record);
         if(application)has_base=true;
@@ -2851,6 +2935,10 @@ Result ApplyLinkedFamily(Yati& yati,const std::vector<LinkedPackageSource>& pack
                 skip=true;
                 break;
             }
+        }
+        if(skip && relink_records.contains(choice.index)){
+            if(yati.diagnostic)yati.diagnostic->text="The installed game changed. Refresh your library and check the USB links again."_nx;
+            return nexus::registration::MetadataConflict;
         }
         if(skip) {if(yati.outcome)++yati.outcome->skipped_records;continue;}
         if(row.key.type==NcmContentMetaType_Application)has_base=true;
@@ -2898,6 +2986,12 @@ Result ApplyLinkedFamily(Yati& yati,const std::vector<LinkedPackageSource>& pack
     for(auto index:prepared) {
         auto& entry=rows[index];auto& row=entry.meta;
         SelectLinkedSource(yati,packages[entry.package]);
+        const bool quick=yati.quick_link;
+        ON_SCOPE_EXIT(yati.quick_link=quick);
+        if(relink_records.contains(index)){
+            yati.quick_link=false;
+            nexus::Log("link-map-verify-selected",0,row.key.id);
+        }
         for(auto& nca:row.ncas) {
             ui::ProgressScope member(pbox,1500+nexus::WorkPart(checked_content,total_content,7500),
                 1500+nexus::WorkPart(checked_content+nca.expected_size,total_content,7500));
@@ -2913,6 +3007,23 @@ Result ApplyLinkedFamily(Yati& yati,const std::vector<LinkedPackageSource>& pack
         return nexus::Invalid;
     }
     if(prepared.empty())return 0;
+    // Keep a single AVM session across publication. libnx shares the session
+    // with PushLaunchVersion, including for a base and update in the same batch.
+    // Check after reading the packages, before modifying tickets or HOME.
+    const bool needs_avm = !yati.defer_postcommit && hosversionAtLeast(6,0,0) &&
+        std::any_of(prepared.begin(), prepared.end(), [&](size_t i) {
+            return ns::IsLaunchVersionKey(rows[i].meta.key);
+        });
+    if(needs_avm) {
+        const auto opened = ns::OpenLaunchVersionSession(family.application);
+        if(R_FAILED(opened)) {
+            if(yati.diagnostic)
+                yati.diagnostic->text="The Switch could not open its launch version service. No new HOME entries were added. Close other apps and try linking again."_nx;
+            return trace("link-before-home-open",opened,family.application);
+        }
+    }
+    ON_SCOPE_EXIT(if(needs_avm)avmExit());
+    R_TRY(pbox->ShouldExitResult());
     R_TRY(trace("sd-link-import-tickets",yati.ImportTickets(tickets),family.application));
     yati.defer_reuse_publication=false;
     // Publish only parts accepted by the selected verification mode. Previous versions and packages are
@@ -3924,6 +4035,16 @@ Result LinkUsbPackageSet(ui::ProgressBox* pbox,const std::vector<LinkedPackageSo
             container::Collections{}.swap(directories[i]);
         }
         if(rows.empty()){nexus::Log("install-link-list-empty",Result_YatiNcaNotFound);return Result_YatiNcaNotFound;}
+        if(!yati->network_sd_links){
+            nexus::library::State state{};
+            auto check=nexusapp::InspectUsbLibrary(state);
+            if(R_SUCCEEDED(check))check=nexus::library::BeforeLink(state);
+            if(R_FAILED(check)){
+                if(yati->diagnostic)yati->diagnostic->text=(check==nexus::library::Incomplete || check==nexus::library::NeedsRestore)?
+                    nexusapp::UsbLibraryAdvice(state):std::string("Could not check the USB game list on the microSD card. No links were changed."_nx);
+                return trace("link-usb-library-check",check,static_cast<u64>(state));
+            }
+        }
         R_TRY(ApplyLinkedFamily(*yati,packages,rows,family,tickets));
         if(yati->network_sd_links){
             std::vector<ncm::ContentStorageRecord> registered;

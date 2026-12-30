@@ -1,3 +1,4 @@
+#include "nexus/library_text.hpp"
 #include "title_info.hpp"
 #include "defines.hpp"
 #include "ui/types.hpp"
@@ -676,7 +677,7 @@ auto GetCachedTitleName(u64 app_id, std::vector<u8>* icon) -> std::string {
         }
     }
     ns::Exit();
-    return name;
+    return nexus::librarytext::Display(name);
 }
 
 auto GetEnglishTitleName(u64 app_id) -> std::string {

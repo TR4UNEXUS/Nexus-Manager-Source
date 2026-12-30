@@ -37,7 +37,7 @@ Result threadStart(Thread*t){if(start_rc)return start_rc;t->t=std::thread(t->fn,
 Result threadWaitForExit(Thread*t){t->t.join();return 0;}Result threadClose(Thread*){return 0;}
 void fatalThrow(Result){assert(false);}
 namespace utils{Result CreateThread(Thread*t,void(*fn)(void*),void*,unsigned size){assert(size>=65536);t->fn=fn;return create_rc;}}
-namespace nexus{constexpr Result Unavailable=99,Invalid=100;struct Client{Result VirtualSdStatus(NexusVsdStatus&v){v.flags=flags;return vsd_rc;}};
+namespace nexus{namespace library{constexpr Result NoGames=1234;}constexpr Result Unavailable=99,Invalid=100;struct Client{Result VirtualSdStatus(NexusVsdStatus&v){v.flags=flags;return vsd_rc;}};
 void Log(const char*,Result,u64){++log_calls;}
 namespace repair{std::string Live(unsigned i){return "/"+std::to_string(i);}}
 namespace lifecycle{bool CanPoll(){return can_poll;}}}
@@ -56,6 +56,7 @@ int main(){
  for(int i=0;i<20;++i)PollAutomaticRoutingBackup();assert(confirm_calls==1);
  BackupConsoleRoutingAfterChange();PollAutomaticRoutingBackup();assert(confirm_calls==2&&notices.empty());
  for(unsigned i=1;i<=3;++i){Reset();missing=i;Boot();assert(!confirm_calls&&log_calls==1&&notices.size()==1);}
+ Reset();confirm_rc=nexus::library::NoGames;Boot();assert(confirm_calls==1&&notices.empty());
  Reset();missing=4;Boot();assert(!confirm_calls&&!log_calls&&notices.empty());
  for(unsigned failure=1;failure<=6;++failure){Reset();
   if(failure==1)open_rc=10;if(failure==2)entry_rc=11;if(failure==3)is_dir=2;

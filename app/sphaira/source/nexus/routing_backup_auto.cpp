@@ -31,6 +31,7 @@ void Save(){
  std::scoped_lock lock(saving);bool present{};auto rc=ExistingMaps(present);u64 sequence{};
  if(R_SUCCEEDED(rc)&&!present)return;
  if(R_SUCCEEDED(rc))rc=ConfirmConsoleRoutingBackup(sequence);
+ if(rc==nexus::library::NoGames)return;
  nexus::Log("LR1-automatic-console-backup-readback",rc,sequence);
  notice_sequence.store(sequence);notice_result.store(rc);notice_pending.store(true,std::memory_order_release);
 }

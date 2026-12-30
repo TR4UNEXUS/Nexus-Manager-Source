@@ -13,7 +13,7 @@ std::string DirectGameName(u64 id,const std::string& path){
         while(parent!="/" && nexus::linked_folder::PartsDirectory(Leaf(parent)))parent=Parent(parent);
         name=Leaf(parent);
     }
-    if(!name.empty())return name;
+    if(!name.empty())return nexus::librarytext::Display(name);
     char text[17];std::snprintf(text,sizeof(text),"%016llX",static_cast<unsigned long long>(id));return text;
 }
 std::string PartSummary(const nexus::direct_play::Game& game){
@@ -33,10 +33,19 @@ void ConfirmScannedGames(SessionPtr session,std::shared_ptr<DirectLibrary> libra
     std::string prompt=apps.size()==1?library->games.at(apps.front()).name+"\n"+PartSummary(library->games.at(apps.front())):
         std::to_string(apps.size())+" games"_nx;
     prompt+="\n\n"+std::string(sd_links?"Link to HOME using microSD? Keep the server online at the same address while playing."_nx:"Link to HOME with the newest matching update and DLC? Keep the USB drive connected while playing."_nx);
+    size_t conversions=0;
+    for(const auto app:apps)for(const auto& file:library->games.at(app).CurrentPackages())
+        if(nexus::direct_play::NeedsConversion(file.path))++conversions;
+    if(conversions){
+        prompt+="\n\n"+std::to_string(conversions)+" compressed file(s). "_nx;
+        prompt+=session->protocol=="USB"?
+            "Create playable NSP or XCI copies on USB and link them? Originals are kept."_nx:
+            "Save playable NSP or XCI copies beside the originals on the NAS and link them? This needs write access and free space. Originals are kept."_nx;
+    }
     if(session->protocol=="SMB" && !session->connection.user.empty() && !session->connection.remember_password){
         Message("Save the SMB password before linking so the game can connect after Manager closes."_nx);return;
     }
-    App::Push<OptionBox>(prompt,"Cancel"_nx,"Link to HOME"_nx,0,[=](auto choice){
+    App::Push<OptionBox>(prompt,"Cancel"_nx,conversions?"Convert and link"_nx:"Link to HOME"_nx,0,[=](auto choice){
         if(!choice || *choice!=1)return;
         struct Report {size_t linked{};std::vector<std::string> failures;};
         auto report=std::make_shared<Report>();
@@ -44,7 +53,7 @@ void ConfirmScannedGames(SessionPtr session,std::shared_ptr<DirectLibrary> libra
             CopyIO io(session,p,session->usb_generation);
             for(const auto id:apps){
                 R_TRY(p->ShouldExitResult());
-                const auto& game=library->games.at(id);const auto parts=game.CurrentPackages();std::string detail;
+                const auto& game=library->games.at(id);auto parts=game.CurrentPackages();std::string detail;
                 p->NewTransfer(game.name);
                 Result rc=nexus::Unavailable;
                 if(session->protocol=="USB"){
@@ -53,7 +62,18 @@ void ConfirmScannedGames(SessionPtr session,std::shared_ptr<DirectLibrary> libra
                     rc=nexusapp::LinkUsbPackages(p,session->usb_generation,paths,detail,id,true);
                 }
 #ifdef NEXUS_NETWORK_DIRECT_PLAY
-                else rc=LinkRemoteParts(session,io,p,parts,id,detail,sd_links);
+                else {
+                    detail="Could not prepare the network files. Check the share and scan again."_nx;
+                    rc=nexus::direct_play::PrepareRemote(parts,conversions!=0,
+                        [&]{return io.Check();},
+                        [&](const auto& path,auto& entry,bool& exists){return io.Stat(false,path,entry,exists);},
+                        [&](const Entry& file){
+                            io.EndRead();p->NewTransfer(Leaf(file.path));
+                            return ConvertOnNas(session,p,file,detail);
+                        },nexus::Invalid,CopyIO::Conflict);
+                    if(rc==CopyIO::Conflict)detail="A file with the destination name already exists. Scan again to use the existing copy."_nx;
+                    if(R_SUCCEEDED(rc))rc=LinkRemoteParts(session,io,p,parts,id,detail,sd_links);
+                }
 #endif
                 if(R_SUCCEEDED(rc))++report->linked;
                 else {
@@ -112,7 +132,7 @@ void ReviewDirectScan(SessionPtr session,std::shared_ptr<DirectLibrary> library,
     results->Replace(std::move(heading),path,std::move(rows),"Choose a game to link its base, newest update and DLC to HOME."_nx,{});
     App::Push<ui::menu::network::Browser>(results);
 }
-Result ReadDirectFolder(SessionPtr session,const std::string& root,ProgressBox* p,DirectLibrary& library,std::string& detail){
+Result ReadDirectFolder(SessionPtr session,const std::string& root,ProgressBox* p,DirectLibrary& library,std::string& detail,bool offer_conversion=false){
     const bool usb=session->protocol=="USB",sd=session->protocol=="SD";
     CopyIO io(session,p,session->usb_generation);
     std::vector<Entry> packages;
@@ -147,7 +167,8 @@ Result ReadDirectFolder(SessionPtr session,const std::string& root,ProgressBox* 
         const auto playable=nexus::linked_folder::LinkPath(file.path);
         if(!usb && playable!=file.path){
             if(originals.contains(sd?Fold(playable):playable))continue;
-            reason=sd?"Prepare the NSP or XCI before linking from microSD."_nx:"Select this NSZ or XCZ in the browser and choose Convert on NAS. Then scan again."_nx;
+            if(sd || !offer_conversion || (session->protocol!="SMB" && session->protocol!="NFS"))
+                reason=sd?"Prepare the NSP or XCI before linking from microSD."_nx:"Select this NSZ or XCZ in the browser and choose Convert on NAS. Then scan again."_nx;
         }
         if(reason.empty()){
             DirectScanSource source(io,file,usb);std::vector<nexus::direct_play::Record> records;
@@ -169,7 +190,7 @@ Result ReadDirectFolder(SessionPtr session,const std::string& root,ProgressBox* 
 void ScanDirectFolder(SessionPtr session,const std::string& root){
     auto library=std::make_shared<DirectLibrary>();auto detail=std::make_shared<std::string>();
     App::Push<ProgressBox>(0,"Scanning for games"_nx,root,[=](ProgressBox* p)->Result{
-        return ReadDirectFolder(session,root,p,*library,*detail);
+        return ReadDirectFolder(session,root,p,*library,*detail,true);
     },[=](Result rc){
         if(rc==Result_TransferCancelled)return;
         if(R_FAILED(rc))App::PushErrorBox(rc,*detail);

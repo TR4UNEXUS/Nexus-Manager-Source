@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 #include <cstddef>
+#include <cstring>
 #include <string_view>
 #include "nexus/archive_names.hpp"
 
@@ -20,6 +21,17 @@ inline bool ContentName(std::string_view name, void* id, bool compressed = true)
         bytes[i]=static_cast<uint8_t>((hi<<4)|lo);
     }
     return true;
+}
+// FindContent only sets verified_alias after a unique, bounded full-file
+// comparison with the manifest. Recheck the descriptor against the manifest
+// and require a second full digest through the actual playback path.
+inline bool LinkedNameMatches(std::string_view name, const void* id, bool verified_alias,
+                              const void* manifest_hash, std::uint64_t size) {
+    std::uint8_t named[16]{};
+    if (!id || !ContentName(name,named)) return false;
+    if (!verified_alias) return std::memcmp(named,id,16)==0;
+    return name.size()==36 && name.ends_with(".nca") && std::memcmp(named,id,16)!=0 &&
+           size>=0xc00 && size<=16*1024*1024 && manifest_hash && std::memcmp(manifest_hash,id,16)==0;
 }
 // C3: some NSZ writers omit only the final name's terminator. Never search
 // past the declared table, accept arbitrary tails, or change payload offsets.

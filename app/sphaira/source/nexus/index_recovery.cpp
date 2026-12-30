@@ -1,3 +1,4 @@
+#include "nexus/library_text.hpp"
 #include "nexus/problem_reports.hpp"
 #include "nexus/localize.hpp"
 #include "nexus/diagnostics.hpp"
@@ -145,7 +146,7 @@ const char* RecordKind(u8 type){
 }
 std::string TitleId(u64 id){char b[17];snprintf(b,sizeof(b),"%016llX",static_cast<unsigned long long>(id));return b;}
 std::string SafeLabel(std::string name){
-    for(auto& c:name)if(static_cast<unsigned char>(c)<32 || c==127)c=' ';
+    name=nexus::librarytext::Display(name);
     return name.empty()?"Name unavailable (use title ID)"_nx:name;
 }
 u64 Family(const RecoveryMeta& m){return m.application_id?m.application_id:m.key.id;}
@@ -577,21 +578,51 @@ Result ApplyUsbRecovery(ui::ProgressBox* p,RecoveryPlan& plan){
     if(!p || !p->ShouldExit())nexus::reports::QueueFailure("repair",result);
     return result;
 }
-Result CheckUsbRecordRouting(ui::ProgressBox* p,u64 generation,const NcmContentMetaKey& key,const std::vector<NcmContentInfo>& infos){
+Result InspectUsbRecordRouting(ui::ProgressBox* p,u64 generation,const NcmContentMetaKey& key,
+                               const std::vector<NcmContentInfo>& infos,bool& missing){
+    missing=false;
     RecoveryPlan plan;plan.generation=generation;Session s(p,plan);R_TRY(s.Open());
-    R_TRY(s.Snapshot(plan.before));repair::Indexes indexes;R_UNLESS(repair::Decode(plan.before,indexes),nexus::Invalid);
+    R_TRY(s.Snapshot(plan.before));
+    repair::Indexes indexes;
+    if(!repair::Decode(plan.before,indexes)){
+        nexus::Log("link-map-decode",nexus::Invalid,key.id);
+        return nexus::Invalid;
+    }
     std::vector<core::Content> content;
-    for(const auto& info:infos){auto c=Convert(info);R_UNLESS(core::Valid(c) && indexes.content.contains(c.id),nexus::Invalid);content.push_back(c);}
-    if(key.type==NcmContentMetaType_Application){
-        core::Maps expected;R_UNLESS(core::Add(expected,key.id,true,content),nexus::Invalid);
-        for(const auto& e:expected.titles){
-            const auto found=indexes.mappings.find(e.id);
-            const std::array<core::Id,3> refs{e.meta,e.control,e.program};
-            R_UNLESS(indexes.titles.contains(e.id) && found!=indexes.mappings.end() && found->second==refs,nexus::Invalid);
+    for(const auto& info:infos)content.push_back(Convert(info));
+    core::Maps expected;
+    if(!core::Add(expected,key.id,key.type==NcmContentMetaType_Application,content)){
+        nexus::Log("link-map-record",nexus::Invalid,key.id);
+        return nexus::Invalid;
+    }
+    bool absent=false;
+    for(const auto& id:expected.content)if(!indexes.content.contains(id))absent=true;
+    for(const auto& e:expected.titles){
+        const auto found=indexes.mappings.find(e.id);
+        if(!indexes.titles.contains(e.id))absent=true;
+        if(found==indexes.mappings.end()){absent=true;continue;}
+        const std::array<core::Id,3> refs{e.meta,e.control,e.program};
+        for(size_t i=0;i<refs.size();++i){
+            if(found->second[i]==refs[i])continue;
+            if(core::Nonzero(found->second[i])){
+                nexus::Log("link-map-conflict",nexus::Invalid,e.id);
+                return nexus::Invalid;
+            }
+            absent=true;
         }
     }
-    R_TRY(s.Snapshot(plan.after));R_UNLESS(plan.before==plan.after,nexus::Invalid);
-    nexus::Log("LR1-route-readback",0,key.id);return s.Check();
+    R_TRY(s.Snapshot(plan.after));
+    if(plan.before!=plan.after){nexus::Log("link-map-changed",nexus::Invalid,key.id);return nexus::Invalid;}
+    R_TRY(s.Check());
+    missing=absent;
+    nexus::Log(missing?"link-map-missing":"LR1-route-readback",0,key.id);
+    return 0;
+}
+Result CheckUsbRecordRouting(ui::ProgressBox* p,u64 generation,const NcmContentMetaKey& key,const std::vector<NcmContentInfo>& infos){
+    bool missing{};
+    R_TRY(InspectUsbRecordRouting(p,generation,key,infos,missing));
+    R_UNLESS(!missing,nexus::Invalid);
+    return 0;
 }
 Result ReadUsbRoutingContent(std::set<std::array<u8,16>>& ids,UsbRouteMappings* mappings){
     ids.clear();FsFileSystem sd{};R_TRY(fsOpenSdCardFileSystem(&sd));ON_SCOPE_EXIT(fsFsClose(&sd));

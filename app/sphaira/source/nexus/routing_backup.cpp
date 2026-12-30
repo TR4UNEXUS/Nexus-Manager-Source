@@ -40,6 +40,14 @@ Result QueryConsoleRoutingBackupDiagnostic(nexus::routing_backup::Diagnostic&d){
     return 0;
 }
 std::string ConsoleRoutingBackupReason(Result expected_result){
+    // The firmware retains its last failure, which can predate the first
+    // successful link. Prefer the live file state for map-related messages.
+    if(!expected_result || expected_result==nexus::library::Incomplete ||
+       expected_result==nexus::library::NoGames || expected_result==0x003fe805){
+        nexus::library::State state{};
+        if(R_SUCCEEDED(InspectUsbLibrary(state)) && state!=nexus::library::State::Ready)
+            return UsbLibraryAdvice(state);
+    }
     nexus::routing_backup::Diagnostic d{};
     if(R_FAILED(QueryConsoleRoutingBackupDiagnostic(d))||!d.result||(expected_result&&expected_result!=d.result))return {};
     if(nexus::routing_backup::HasMapDetail(d)){
@@ -88,22 +96,30 @@ Result ReadConsoleRoutingBackup(ui::ProgressBox*p,nexus::repair::Snapshot&out,ne
     }
     R_UNLESS(nexus::routing_backup::Decode(bytes,status.sequence,out,[](const void*data,size_t size){std::array<u8,32> h{};sha256CalculateHash(h.data(),data,size);return h;}),nexus::Invalid);return 0;
 }
-Result ConfirmConsoleRoutingBackup(u64& sequence){
-    sequence=0;FsFileSystem sd{};R_TRY(fsOpenSdCardFileSystem(&sd));ON_SCOPE_EXIT(fsFsClose(&sd));
-    auto snapshot=[&](nexus::repair::Snapshot& out)->Result{
+static Result ReadLiveRouting(FsFileSystem& sd,nexus::repair::Snapshot& out){
         for(unsigned i=0;i<3;++i){
             char path[FS_MAX_PATH]{};snprintf(path,sizeof(path),"%s",nexus::repair::Live(i).c_str());
             FsFile file{};const auto rc=fsFsOpenFile(&sd,path,FsOpenMode_Read,&file);
             if(rc==MAKERESULT(2,1))continue;R_TRY(rc);ON_SCOPE_EXIT(fsFileClose(&file));
             s64 size{};R_TRY(fsFileGetSize(&file,&size));R_UNLESS(size>=0 && size<=s64(nexus::repair::MaxFile),nexus::Invalid);
-            out[i].exists=true;out[i].data.resize(size);u64 got{};
+            out[i].exists=true;out[i].data.resize(size);if(!size)continue;u64 got{};
             R_TRY(fsFileRead(&file,0,out[i].data.data(),size,FsReadOption_None,&got));R_UNLESS(got==u64(size),nexus::Invalid);
         }return 0;
-    };
+
+}
+Result ConfirmConsoleRoutingBackup(u64& sequence){
+    sequence=0;FsFileSystem sd{};R_TRY(fsOpenSdCardFileSystem(&sd));ON_SCOPE_EXIT(fsFsClose(&sd));
     nexus::repair::Snapshot before,archived,after;
-    R_TRY(snapshot(before));R_TRY(CheckpointConsoleRoutingBackup());
+    R_TRY(ReadLiveRouting(sd,before));
+    const auto state=nexus::library::Inspect(before);
+    const auto gate=nexus::library::BeforeBackup(state);
+    if(gate){
+        nexus::Log("usb-library-backup-held",gate,static_cast<u64>(state));
+        return gate;
+    }
+    R_TRY(CheckpointConsoleRoutingBackup());
     nexus::routing_backup::Status status{};R_TRY(ReadConsoleRoutingBackup(nullptr,archived,status));
-    R_TRY(snapshot(after));R_UNLESS(before==after && archived==after,nexus::Invalid);
+    R_TRY(ReadLiveRouting(sd,after));R_UNLESS(before==after && archived==after,nexus::Invalid);
     sequence=status.sequence;nexus::Log("LR1-console-backup-confirmed",0,sequence);return 0;
 }
 Result MissingRoutingWithConsoleBackup(bool&available){
@@ -114,5 +130,43 @@ Result MissingRoutingWithConsoleBackup(bool&available){
     // Older firmware has no backup command. The existing library scan still
     // supplies its normal diagnosis; never turn this optional probe into failure.
     if(R_SUCCEEDED(r))available=(status.flags&1)!=0;return 0;
+}
+Result InspectUsbLibrary(nexus::library::State& state){
+    using nexus::library::State;
+    state=State::Damaged;
+    R_TRY(nexus::CheckUsbMutationAllowed());
+    FsFileSystem sd{};R_TRY(fsOpenSdCardFileSystem(&sd));ON_SCOPE_EXIT(fsFsClose(&sd));
+    nexus::repair::Snapshot files{};
+    R_TRY(ReadLiveRouting(sd,files));
+    state=nexus::library::Inspect(files);
+    if(state==State::New){
+        bool remnants=false;
+        for(unsigned i=0;i<3;++i){
+            char path[FS_MAX_PATH]{};
+            snprintf(path,sizeof(path),"%s.bak",nexus::repair::Live(i).c_str());
+            FsDirEntryType type{};
+            const auto rc=fsFsGetEntryType(&sd,path,&type);
+            if(rc==MAKERESULT(2,1))continue;
+            R_TRY(rc);remnants=true;break;
+        }
+        nexus::routing_backup::Status backup{};
+        const auto rc=QueryConsoleRoutingBackup(backup);
+        if(rc!=nexus::registration::FirmwareUpdateRequired)R_TRY(rc);
+        state=nexus::library::Resolve(state,(backup.flags&1)!=0,remnants);
+    }
+    nexus::Log("usb-library-state",0,static_cast<u64>(state));
+    return 0;
+}
+std::string UsbLibraryAdvice(nexus::library::State state){
+    using nexus::library::State;
+    switch(state){
+    case State::New:return "No USB games have been linked yet. Link a game first. Manager will back up the list automatically."_nx;
+    case State::Empty:return "The USB game list is empty. Any previous backup has been kept."_nx;
+    case State::Restore:return "The USB game list is missing. Connect the original drive and choose USB library backup > Restore missing USB links."_nx;
+    case State::Partial:return "Some USB game list files are missing. Open Repair USB games to review the links. Your backup was kept."_nx;
+    case State::Damaged:return "The USB game list cannot be read. Keep the existing files and check the microSD card before trying again."_nx;
+    case State::MissingLinks:return "Some USB game links are incomplete. Use Repair USB games to check them. Your backup was kept."_nx;
+    default:return {};
+    }
 }
 }

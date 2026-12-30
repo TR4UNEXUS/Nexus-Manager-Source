@@ -2,6 +2,33 @@ using namespace nexus::reports;
 size_t Queued(){return std::count_if(disk.begin(),disk.end(),[](auto& e){return e.first.starts_with(std::string(Root)+"/")&&e.first.ends_with(".json");});}
 void Reset(){Stop();last_attempt.clear();last_delivery=ReportDelivery::Idle;manual_pending=false;upload_result=0;nexus::updates::simulateDelivery=ReportDelivery::Network;disk.clear();trace.clear();seen.clear();preference=-2;offered=false;started=false;finished=false;cancel=false;last_receipt.clear();next_attempt={};starts=sends=notifications=0;send_rc=0;bad_receipt=write_receipt_failure=remove_failure=sd_failure=false;nexus::lifecycle::foreground=true;resume_pending=false;resume_reports=0;crash_scanned=false;previous_battery_valid=false;nexus::diagnostics::game=0;}
 int main(){
+ {
+  const std::string live="build_id=NX6\nusb_live_snapshot_generation=4\n";
+  const std::string saved="build_id=NX6\r\nmedia_generation=4\r\nusb_reader_lun_count=3\nusb_reader_empty_lun_mask=0x0005\n"
+    "usb_link_rechecks=8\nusb_link_recovered=5\nusb_slots_skipped=3\nusb_stability_test=NX6-T1\n"
+    "usb_link_query_failures=/private\nusb_reader_unknown=555\npath=/private\n";
+  const auto counters=LastUsbCounters(live,saved);
+  assert(counters.find("usb_last_status_reader_lun_count=3\n")!=counters.npos);
+  assert(counters.find("usb_last_status_reader_empty_lun_mask=0x0005\n")!=counters.npos);
+  assert(counters.find("usb_last_status_nx6_t1=1\n")!=counters.npos);
+  assert(counters.find("usb_last_status_link_recovered=5\n")!=counters.npos);
+  assert(counters.find("private")==counters.npos && counters.find("unknown")==counters.npos);
+  assert(FirmwareLines(counters)==counters);
+  assert(LastUsbCounters("build_id=NX2\nusb_live_snapshot_generation=4\n",saved).empty());
+  assert(LastUsbCounters("build_id=NX6\nusb_live_snapshot_generation=5\n",saved).empty());
+  assert(LastUsbCounters(live,saved+"media_generation=4\n").empty());
+  assert(LastUsbCounters(live,"").empty());
+  Reset();assert(!SetPreference(true));
+  disk["/atmosphere/logs/usb_storage_status.txt"]={saved.begin(),saved.end()};
+  QueueFailure("install",1);assert(Queued()==1);
+  for(const auto& [name,bytes]:disk)if(name.ends_with(".json")){
+   const std::string body(bytes.begin(),bytes.end());bool manual=true;
+   assert(QueuedPayload(body,manual)&&!manual);
+   assert(body.find("usb_last_status_link_recovered=5")!=body.npos);
+   assert(body.find("usb_live_snapshot_current=1")!=body.npos&&body.find("private")==body.npos);
+  }
+  Reset();
+ }
  const auto scan_modules=[]{
   nexus::support::Storage s;
   auto& bytes=disk["/switch/nexusmanager/nexus.log"];bytes.clear();

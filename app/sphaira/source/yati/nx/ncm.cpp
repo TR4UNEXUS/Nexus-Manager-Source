@@ -155,10 +155,15 @@ Result GetContentInfos(NcmContentMetaDatabase *db, const NcmContentMetaKey *key,
 }
 
 Result GetContentInfos(NcmContentMetaDatabase *db, const NcmContentMetaKey *key, const NcmContentMetaHeader& header, std::vector<NcmContentInfo>& out) {
-    s32 entries_written;
-    out.resize(header.content_count);
-    R_TRY(ncmContentMetaDatabaseListContentInfo(db, &entries_written, out.data(), out.size(), key, 0));
-    out.resize(entries_written);
+    // A partial listing is unsafe for a route repair. Do not expose a
+    // truncated record, or cast a negative service count to a vector size.
+    out.clear();
+    if (!header.content_count) R_SUCCEED();
+    std::vector<NcmContentInfo> listed(header.content_count);
+    s32 entries_written{};
+    R_TRY(ncmContentMetaDatabaseListContentInfo(db, &entries_written, listed.data(), listed.size(), key, 0));
+    R_UNLESS(entries_written == static_cast<s32>(listed.size()), MAKERESULT(Module_Libnx, LibnxError_BadInput));
+    out.swap(listed);
 
     R_SUCCEED();
 }

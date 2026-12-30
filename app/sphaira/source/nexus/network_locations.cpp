@@ -1,4 +1,6 @@
+#include "nexus/library_text.hpp"
 #include "nexus/localize.hpp"
+#include "nexus/usb_readiness.hpp"
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "utils/devoptab_common.hpp"
 #include "utils/devoptab.hpp"
@@ -198,7 +200,7 @@ Result SaveConnectedLocation(Connection c,const std::string& password){
         const auto base=c.name;
         for(unsigned suffix=2;std::any_of(rows.begin(),rows.end(),[&](const auto& old){return old.name==c.name;});++suffix){
             R_UNLESS(suffix<=65,nexus::Invalid);const auto tail=" ("+std::to_string(suffix)+")";
-            c.name=base.substr(0,64-tail.size())+tail;
+            c.name=std::string(nexus::librarytext::Prefix(base,64-tail.size()))+tail;
         }
     }
     R_TRY(Save(c,&password));session_passwords.Remember(c,password);return 0;
@@ -266,7 +268,7 @@ void PrepareInstall(SessionPtr session,const Entry& item,nexus::Target target,bo
         CopyIO io(session,p);Entry current;bool exists{};R_TRY(io.Stat(false,item.path,current,exists));
         R_UNLESS(exists&&!current.directory&&current.size==item.size&&nexus::package::Supported(item.path),nexus::Invalid);
         nexus::Space space{};R_TRY(nexus::QueryPhysicalSd(space));
-        if(target==nexus::Target::Usb){nexus::Client usb;nexus::Status status{};R_TRY(usb.Query(status));R_UNLESS(status.Available(),nexus::Unavailable);*generation=status.generation;}
+        if(target==nexus::Target::Usb){nexus::Client usb;nexus::Status status{};R_TRY(nexus::AwaitUsbDestination(usb,0,status));*generation=status.generation;}
         R_TRY(nexus::QueryDestination(target,space));
         // NSP size is not installed size. Yati checks the real content sizes.
         if(!reuse_existing_usb_only)R_UNLESS(space.free>=32*1024*1024,MAKERESULT(2,30));return p->ShouldExitResult();
@@ -445,7 +447,7 @@ void PrepareInstallQueue(SessionPtr session,std::vector<SelectedNetworkFile> fil
     auto generation=std::make_shared<u64>();const std::string destination=target==nexus::Target::Sd?"SD Card"_nx:"USB Drive"_nx;
     App::Push<ProgressBox>(0,"Check selected files"_nx,std::to_string(files.size())+" files > "_nx+destination,[=](ProgressBox* progress)->Result{
         R_UNLESS(files.size()<=nexus::network::browser::MaxSelection,nexus::Invalid);
-        if(target==nexus::Target::Usb){nexus::Client usb;nexus::Status status{};R_TRY(usb.Query(status));R_UNLESS(status.Available(),nexus::Unavailable);*generation=status.generation;}
+        if(target==nexus::Target::Usb){nexus::Client usb;nexus::Status status{};R_TRY(nexus::AwaitUsbDestination(usb,0,status));*generation=status.generation;}
         R_TRY(CheckInstallQueue(session,progress,target,*generation));
         CopyIO io(session,progress);std::set<std::string> paths;
         for(const auto& file:files){

@@ -1,5 +1,6 @@
 #include "nexus/problem_reports.hpp"
 #include "nexus/localize.hpp"
+#include "nexus/usb_readiness.hpp"
 #include "nexus/copy_publication.hpp"
 #include "nexus/diagnostics.hpp"
 #include "nexus/routing_backup.hpp"
@@ -716,11 +717,15 @@ Result InstallBatch(ui::ProgressBox* p,bool usb,u64 source_generation,nexus::bat
         report.stage="Check destination"_nx;save_report();
         R_TRY(p->ShouldExitResult());
         u64 destination_generation{};
+        nexus::Space space{};
         if(report.target==Target::Usb){
-            nexus::Client c;nexus::Status status{};R_TRY(c.Query(status));
-            R_UNLESS(status.Available(),nexus::Unavailable);destination_generation=status.generation;
+            nexus::Client c;nexus::Status status{};
+            R_TRY(nexus::AwaitUsbDestination(c,usb?source_generation:0,status));
+            destination_generation=status.generation;
+            R_TRY(c.GetSpace(destination_generation,space));
+        }else{
+            R_TRY(nexus::QueryDestination(report.target,space));
         }
-        nexus::Space space{};R_TRY(nexus::QueryDestination(report.target,space));
         // Package sizes (especially NSZ/XCZ) are not installed sizes. The existing
         // installer checks actual expanded content space per package.
         const auto check=[&](const batch::Entry& e)->Result{

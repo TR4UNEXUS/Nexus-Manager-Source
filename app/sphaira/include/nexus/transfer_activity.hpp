@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "nexus/library_text.hpp"
 #include "nexus/localize.hpp"
 #include "nexus/network_rate.hpp"
 #include <algorithm>
@@ -17,10 +18,9 @@ using Id=std::uint64_t;
 inline Id Now(){return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
 // This is a user-facing session journal, not a raw protocol/credential log.
 inline std::string Clean(std::string_view text,std::size_t limit=220){
-    std::string out;out.reserve(std::min(text.size(),limit));
-    for(unsigned char c:text){if(out.size()==limit)break;out+=c<32||c==127?' ':char(c);}
-    if(text.size()>limit){
-        while(!out.empty()&&(static_cast<unsigned char>(text[out.size()])&0xc0)==0x80)out.pop_back();
+    auto out=librarytext::Display(text);
+    if(out.size()>limit){
+        out.resize(librarytext::Prefix(out,limit).size());
         out+="...";
     }
     return out;

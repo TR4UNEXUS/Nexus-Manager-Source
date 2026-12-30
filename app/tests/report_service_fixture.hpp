@@ -54,7 +54,7 @@ void Log(const char* phase,Result rc,u64 value=0){
  auto& bytes=disk["/switch/nexusmanager/nexus.log"];bytes.insert(bytes.end(),line,line+strlen(line));
 }
 inline Result snapshot_result{};
-struct Status{unsigned mounted{1},ready{1},state{},result{};};struct Client{Result Query(Status&){return 0;}Result ReportSnapshot(std::string& out){out="usb_live_snapshot_version=1\nusb_live_snapshot_current=1\nusb_completion_failure_wait_ns=123\npassword=private\n";return snapshot_result;}};
+struct Status{unsigned mounted{1},ready{1},state{},result{};};struct Client{Result Query(Status&){return 0;}Result ReportSnapshot(std::string& out){out="usb_live_snapshot_version=1\nbuild_id=NX6\nusb_live_snapshot_generation=4\nusb_live_snapshot_current=1\nusb_completion_failure_wait_ns=123\npassword=private\n";return snapshot_result;}};
 namespace lifecycle{bool foreground=true;bool CanPoll(){return foreground;}}
 inline u64 armGetSystemTick(){return 123;}inline u64 armTicksToNs(u64 x){return x;}
 namespace routing_backup{struct Diagnostic{};struct Status{unsigned flags{1},last_result{};};}

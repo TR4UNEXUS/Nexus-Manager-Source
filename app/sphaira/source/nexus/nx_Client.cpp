@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <nexus/nx_Client.hpp>
+#include "nexus/usb_readiness.hpp"
 #include "defines.hpp"
 #include "nexus/package_reference.hpp"
 #include "nexus/package_playback.hpp"
@@ -134,7 +135,7 @@ Result Client::Check(u64 generation) {
     Status s{};
     auto rc = Query(s);
     if(R_FAILED(rc)) return rc;
-    return generation && s.Available() && generation == s.generation ? 0 : Unavailable;
+    return generation ? MediaStatus(s, generation) : Unavailable;
 }
 Result Client::VirtualSdStatus(NexusVsdStatus &status) {
     status={};
@@ -426,9 +427,7 @@ Result Destination::Open(NcmContentStorage &storage) {
         rc=CheckUsbMutationAllowed();
         if(R_FAILED(rc))return rc;
         Status s{};
-        rc = client.Query(s);
-        if(R_SUCCEEDED(rc) && !s.Available()) rc = Unavailable;
-        if(R_SUCCEEDED(rc) && required_generation && s.generation!=required_generation)rc=Unavailable;
+        rc = AwaitUsbDestination(client, required_generation, s);
         if(R_SUCCEEDED(rc)) {
             generation = s.generation;
             // T1 binds create/write/register/cleanup to one USB generation.
@@ -531,6 +530,7 @@ Result Destination::Validate() {
     if(!active) return Invalid;
     if(target == Target::Usb) {
         const auto gate=CheckUsbMutationAllowed();if(R_FAILED(gate))return gate;
+        std::scoped_lock lock(client_mutex);
         return client.Check(generation);
     }
     if(target == Target::Sd && sd_route == SdRoute::Stock) {
@@ -550,6 +550,7 @@ Result Destination::Write(NcmContentStorage &storage, const NcmPlaceHolderId &id
     // The server validates generation on each call. The path belongs to an
     // NCM-created placeholder; it is not created by the raw write endpoint.
     Info info{};
+    std::scoped_lock lock(client_mutex);
     auto rc = client.Stat(generation, path, info);
     if(R_FAILED(rc)) {Log("usb-destination-stat",rc,generation);return rc;}
     if(info.directory || info.size != total) {Log("usb-destination-size",Invalid,info.size);return Invalid;}
@@ -584,7 +585,7 @@ Result QueryDestination(Target target, Space &space) {
         Client c; Status s{};
         auto rc = c.Query(s);
         if(R_FAILED(rc)) return rc;
-        return s.Available() ? c.GetSpace(s.generation,space) : Unavailable;
+        return s.Available() ? c.GetSpace(s.generation,space) : MediaStatus(s,0);
     }
     NcmContentStorage storage{};
     Result rc = 0;

@@ -1,12 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include "nexus/file_manager_core.hpp"
+#include "nexus/utf8.hpp"
+#include <algorithm>
+#include <string>
 
 namespace nexus::librarytext {
 // Never repair a lookup key. A different spelling could refer to a different file.
 inline bool Exact(std::string_view value) {
     return files::Utf8(value) && std::none_of(value.begin(),value.end(),
         [](unsigned char c){return c < 32 || c == 127;});
+}
+
+// Clip only display strings. Never shorten or normalize a path to fit a route.
+inline std::string_view Prefix(std::string_view text,std::size_t bytes) {
+    if(bytes>=text.size())return text;
+    while(bytes && (static_cast<unsigned char>(text[bytes])&0xc0)==0x80)--bytes;
+    return text.substr(0,bytes);
 }
 
 // Some older metadata contains isolated Windows-1252 bytes inside UTF-8 names.

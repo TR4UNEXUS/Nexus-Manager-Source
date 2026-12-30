@@ -155,6 +155,10 @@ struct Client {
  Result Flush(u64 g){R_TRY(Check(g));++fake::usb.flushes;return fake::fail_flush?fake::Io:0;}
  Result List(u64 g,const std::string& p,std::vector<Entry>& out){R_TRY(Check(g));for(const auto& e:fake::Entries(fake::usb,p)){Entry item;snprintf(item.name,sizeof(item.name),"%s",e.name);item.size=e.file_size;item.directory=e.type==FsDirEntryType_Dir;out.push_back(item);}return 0;}
 };
+Result AwaitUsbDestination(Client& c,u64 expected,Status& s){
+    R_TRY(c.Query(s));
+    return s.Available()&&(!expected||s.generation==expected)?0:Unavailable;
+}
 namespace pairedcleanup { bool Request(std::string_view,std::string_view,u64,const wifi::Read&,const wifi::Send&){return false;} }
 namespace directupload {
 // PRODUCTION_LINK

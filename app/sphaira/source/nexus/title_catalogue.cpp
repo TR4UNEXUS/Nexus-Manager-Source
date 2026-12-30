@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "nexus/library_text.hpp"
 #include "nexus/title_catalogue.hpp"
 #include <yyjson.h>
 #include <charconv>
@@ -77,6 +78,6 @@ std::string GameName(const NcmContentMetaKey& key, u64 application) {
     }
     const auto& names = Catalogue();
     const auto it = names.find({key.id, key.version, key.type});
-    return it == names.end() ? std::string{} : it->second;
+    return it == names.end() ? std::string{} : nexus::librarytext::Display(it->second);
 }
 }

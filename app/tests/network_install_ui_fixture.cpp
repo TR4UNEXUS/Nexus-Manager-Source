@@ -1,3 +1,4 @@
+#include "nexus/library_text.hpp"
 namespace sphaira::nexusapp { inline void DisplaySharedUsbLibrary(){} }
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/task_progress.hpp"
@@ -54,6 +55,10 @@ Result CheckUsbMutationAllowed(){++state::checks;return state::policy_error;}
 Result QueryPhysicalSd(Space& out){out.free=state::free_space;return state::sd_error;}
 Result QueryDestination(Target,Space& out){out.free=state::free_space;return state::destination_error;}
 struct Client{Result Query(Status& out){out={state::generation,state::usb_available};return state::query_error;}Result Check(u64 generation){return state::usb_available&&generation==state::generation?0:Fault;}};
+Result AwaitUsbDestination(Client& c,u64 expected,Status& s){
+    R_TRY(c.Query(s));
+    return s.Available()&&(!expected||s.generation==expected)?0:Unavailable;
+}
 namespace updates {void StopStartupCheck(){}}
 namespace lifecycle {bool CanPoll(){return state::foreground;}}
 namespace transfer {enum class Mode{Off,Active};Mode Active(){return state::active_transfer?Mode::Active:Mode::Off;}}
@@ -117,6 +122,7 @@ namespace sphaira {
 namespace utils{std::string formatSizeStorage(u64 size){return std::to_string(size)+" bytes";}}
 namespace ui::menu::network {struct Browser{std::shared_ptr<nexus::network::browser::Model> model;explicit Browser(std::shared_ptr<nexus::network::browser::Model> state):model(std::move(state)){}};}
 struct App {
+    bool m_verify_rebuilt_network{};
     bool m_skip_rsa_header_fixed_key_verify{};
     static App* GetApp(){static App app;return &app;}
     static inline std::unique_ptr<ui::Sidebar> sidebar;static inline std::unique_ptr<ui::OptionBox> option;static inline std::unique_ptr<ui::ProgressBox> progress;
@@ -220,7 +226,7 @@ void Reset(){
     state::files={{"/game.nsp",{"/game.nsp",1024,false,{}}},{"/notes.txt",{"/notes.txt",1024,false,{}}},{"/compressed.nsz",{"/compressed.nsz",1024,false,{}}},{"/folder",{"/folder",0,true,{}}}};
 }
 void OpenBrowse(const std::string& protocol="SMB"){
-    sphaira::ui::menu::nexusmenu::Menu menu;menu.OpenSources();assert(App::sidebar->title=="Install games");assert(!App::Has("SMB")&&!App::Has("NFS")&&App::sidebar->entries.size()==6);DisplayNetworkLocations();
+    sphaira::ui::menu::nexusmenu::Menu menu;menu.OpenSources();assert(App::sidebar->title=="Install games");assert(!App::Has("SMB")&&!App::Has("NFS")&&App::sidebar->entries.size()==7);DisplayNetworkLocations();
     assert(App::sidebar->title=="SMB / NFS");assert(App::Has("Add "+protocol+" location"));
     assert(App::Has("["+protocol+"] "+(protocol=="SMB"?"Office NAS":"Linux NAS")));assert(App::Has(protocol=="SMB"?"[NFS] Linux NAS":"[SMB] Office NAS"));
     App::Select("["+protocol+"] "+(protocol=="SMB"?"Office NAS":"Linux NAS")); // saved location connects immediately
@@ -251,15 +257,15 @@ int main(){
     App::Select("game.nsp");assert(App::Has("Install picked file"));
     // Install Games stays local-only, including after saving another NAS.
     Reset();sphaira::ui::menu::nexusmenu::Menu owner;owner.OpenSources();
-    assert(App::sidebar->entries.size()==6);
-    const std::vector<std::string> expected{"SD card","USB drive","Import from PC","Direct Play","Import shared USB library","Allow modified game headers"};
+    assert(App::sidebar->entries.size()==7);
+    const std::vector<std::string> expected{"SD card","USB drive","Import from PC","Direct Play","Import shared USB library","Allow modified game headers","Verify rebuilt network games"};
     for(size_t i=0;i<expected.size();++i)assert(App::sidebar->entries[i]->label==expected[i]);
     assert(App::sidebar->entries[2]->info=="Add games you copied with Direct Play USB or installed with Nexus Manager for PC to your HOME Menu. Keep the USB files in place.");
     assert(App::sidebar->entries[3]->info=="Choose a folder and scan it for games, updates and DLC to link to HOME.");
     App::Select("Direct Play");assert(owner.direct_opens==1&&!owner.source_choices);
     App::Select("Import from PC");assert(sphaira::nexusapp::pc_import_opens==1);
     Connection shortcut{"Quick NAS","SMB","192.168.1.50","Games","",""};Save(shortcut);
-    App::sidebar->OnFocusGained();assert(App::sidebar->entries.size()==6&&!App::Has("[SMB] Quick NAS"));
+    App::sidebar->OnFocusGained();assert(App::sidebar->entries.size()==7&&!App::Has("[SMB] Quick NAS"));
     App::Select("SD card");assert(owner.source_choices==1&&!owner.usb);App::sidebar->OnFocusGained();App::Select("USB drive");assert(owner.source_choices==2&&owner.usb);
     // The dedicated network manager owns saved servers and refreshes on return.
     DisplayNetworkLocations();assert(App::Has("[SMB] Quick NAS")&&App::Has("[NFS] Linux NAS"));

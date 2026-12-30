@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Portable production engine. Platform IO never chooses a fallback volume.
 #pragma once
+#include "nexus/utf8.hpp"
 #include "nexus/localize.hpp"
 #include <algorithm>
 #include <array>
@@ -17,16 +18,6 @@ inline constexpr std::uint64_t MaxBytes=1ULL<<40;
 inline constexpr std::string_view StagePrefix=".nexus-fm-";
 inline std::string Fold(std::string value){for(auto& c:value)if(c>='A'&&c<='Z')c+=32;return value;}
 inline bool Within(std::string_view path,std::string_view root){return path==root || (path.size()>root.size()&&path.starts_with(root)&&path[root.size()]=='/');}
-inline bool Utf8(std::string_view s){
-    for(std::size_t i=0;i<s.size();){const auto c=static_cast<unsigned char>(s[i++]);if(c<128)continue;
-        unsigned count{};std::uint32_t value{},minimum{};
-        if(c>=0xc2&&c<=0xdf){count=1;value=c&31;minimum=0x80;}
-        else if(c>=0xe0&&c<=0xef){count=2;value=c&15;minimum=0x800;}
-        else if(c>=0xf0&&c<=0xf4){count=3;value=c&7;minimum=0x10000;}else return false;
-        if(count>s.size()-i)return false;while(count--){const auto next=static_cast<unsigned char>(s[i++]);if((next&0xc0)!=0x80)return false;value=(value<<6)|(next&63);}
-        if(value<minimum||value>0x10ffff||(value>=0xd800&&value<=0xdfff))return false;
-    }return true;
-}
 inline bool Canonical(std::string_view path){
     if(path.empty()||path.size()>=MaxPath||path.front()!='/'||!Utf8(path))return false;
     if(path=="/")return true;

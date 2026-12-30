@@ -29,7 +29,7 @@ constructors += sidebar[sidebar.index('SidebarEntryTextInput::SidebarEntryTextIn
 fixture = fixture.replace('// PRODUCTION_ROW_CLASSES', '\n'.join(classes))
 fixture = fixture.replace('// PRODUCTION_ROW_CONSTRUCTORS', constructors)
 fixture = fixture.replace('// PRODUCTION_SESSION', block(network, 'enum class Purpose') + ';\n' + block(network, 'struct Session {') + ';')
-fixture = fixture.replace('// PRODUCTION_CONNECT', block(network, 'Result SaveConnectedLocation(') + '\n' + block(network, 'Result MountLocation(') + '\n' + block(network, 'void Connect('))
+fixture = fixture.replace('// PRODUCTION_CONNECT', block(network, 'Result SaveConnectedLocation(') + '\n' + block(network, 'Result MountLocation(SessionPtr session').replace('bool writable)', 'bool writable=false)') + '\n' + block(network, 'void Connect('))
 fixture = fixture.replace('// PRODUCTION_PASSWORD_PROMPT', block(network, 'bool PromptNetworkPassword('))
 fixture = fixture.replace('// PRODUCTION_FORM', block(network, 'class ConnectionForm final') + ';')
 fixture = fixture.replace('// PRODUCTION_FAILURE_FORM', block(network, 'void EditConnectionAfterFailure(const Connection& c'))

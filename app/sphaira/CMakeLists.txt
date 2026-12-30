@@ -294,7 +294,7 @@ FetchContent_Declare(minIni
 
 FetchContent_Declare(zstd
     GIT_REPOSITORY https://github.com/facebook/zstd.git
-    GIT_TAG v1.5.7
+    GIT_TAG v1.6.0
     SOURCE_SUBDIR build/cmake
 )
 

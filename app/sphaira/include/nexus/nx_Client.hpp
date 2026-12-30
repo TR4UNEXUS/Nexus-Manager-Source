@@ -6,6 +6,7 @@
 #include <nexus/registration_protocol.hpp>
 #include <nexus/package_reference.hpp>
 #include <vector>
+#include <mutex>
 
 namespace nexus {
 inline constexpr Result Unavailable = MAKERESULT(Module_Libnx, LibnxError_NotFound);
@@ -80,6 +81,9 @@ class Destination {
     SdRoute sd_route = SdRoute::Unavailable;
     u64 generation = 0;
     bool active = false;
+    // The installer reader checks the same session that the writer uses.
+    // Query can close it and change the transfer limit on a failed request.
+    mutable std::mutex client_mutex;
     Client client;
     Result Probe(NcmContentStorage &storage);
 public:
@@ -94,7 +98,11 @@ public:
     Result EnsureRegistered(const NcmContentId &id, u64 size);
     bool IsUsb() const { return target == Target::Usb; }
     u64 Generation() const { return generation; }
-    size_t TransferLimit() const { return IsUsb() ? client.TransferLimit() : TransferSize; }
+    size_t TransferLimit() const {
+        if(!IsUsb()) return TransferSize;
+        std::scoped_lock lock(client_mutex);
+        return client.TransferLimit();
+    }
 };
 // Non-mutating UI capability/space check. USB write routing is proven at install.
 Result QueryDestination(Target target, Space &space);

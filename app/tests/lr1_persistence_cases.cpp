@@ -13,7 +13,8 @@ int main(){
  Reset();sample=Sample();assert(!SaveMoveCheckpoint(sample));short_read=true;assert(PendingMoves(pending)!=0);++checks;
  Reset();sample=Sample();assert(!SaveMoveCheckpoint(sample));calls=0;assert(!CompleteMoveCheckpoint(sample));const auto completion_ops=calls;
  for(unsigned fail=1;fail<=completion_ops;++fail){Reset();auto c=Sample();assert(!SaveMoveCheckpoint(c));calls=0;fail_at=fail;assert(CompleteMoveCheckpoint(c)!=0);assert(disk.contains(Name(c))||disk.contains(Name(c)+".complete"));++checks;}
- auto maps=[](){Reset();for(unsigned i=0;i<3;++i)disk[nexus::repair::Live(i)]=std::vector<u8>(16,1+i);};
+ auto maps=[](){Reset();nexus::repair::Indexes db;nexus::recovery::Id id{};id[0]=42;db.content.insert(id);
+    auto valid=nexus::repair::Encode(db);for(unsigned i=0;i<3;++i)disk[nexus::repair::Live(i)]=valid[i].data;};
  maps();u64 seq=99;assert(!ConfirmConsoleRoutingBackup(seq)&&seq==42);const auto backup_ops=calls;++checks;
  for(unsigned fail=1;fail<=backup_ops;++fail){maps();fail_at=fail;seq=99;assert(ConfirmConsoleRoutingBackup(seq)!=0&&seq==0);++checks;}
  for(unsigned fault=0;fault<5;++fault){maps();if(fault==0)checkpoint_rc=Fault;if(fault==1)archive_rc=Fault;if(fault==2)wrong_archive=true;if(fault==3)change_after_save=true;if(fault==4)short_read=true;seq=99;assert(ConfirmConsoleRoutingBackup(seq)!=0&&seq==0);++checks;}

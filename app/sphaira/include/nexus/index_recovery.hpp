@@ -54,6 +54,7 @@ Result ApplyUsbRecovery(ui::ProgressBox*, RecoveryPlan&);
 Result ScanConsoleRoutingRestore(ui::ProgressBox*, RecoveryPlan&);
 Result ApplyConsoleRoutingRestore(ui::ProgressBox*, RecoveryPlan&);
 Result CheckUsbRecordRouting(ui::ProgressBox*,u64,const NcmContentMetaKey&,const std::vector<NcmContentInfo>&);
+Result InspectUsbRecordRouting(ui::ProgressBox*,u64,const NcmContentMetaKey&,const std::vector<NcmContentInfo>&,bool& missing);
 using UsbRouteMappings=decltype(nexus::repair::Indexes::mappings);
 Result ReadUsbRoutingContent(std::set<std::array<u8,16>>&,UsbRouteMappings* mappings=nullptr);
 Result UsbRoutingReferences(const std::set<std::array<u8,16>>&,bool&);

@@ -1946,8 +1946,9 @@ App::App(const char* argv0) {
         auto extended_font = nvgCreateFontMem(this->vg, "Extended", (unsigned char*)font_extended.address, font_extended.size, 0);
         nvgAddFallbackFontId(this->vg, standard_font, extended_font);
 
-        int progress_bold=-1;
+        int progress_bold=-1, symbol_font=-1;
         if(R_SUCCEEDED(romfsInit())){
+            symbol_font=nvgCreateFont(this->vg,"UnicodeFallback","romfs:/fonts/DejaVuSans.ttf");
             progress_bold=nvgCreateFont(this->vg,"ProgressBold","romfs:/fonts/DejaVuSans-Bold.ttf");
             romfsExit();
         }
@@ -1969,6 +1970,11 @@ App::App(const char* argv0) {
             } else {
                 log_write("failed plGetSharedFontByType(%d)\n", type);
             }
+        }
+        // Prefer Nintendo's native glyphs, including regional fonts and button icons.
+        if(symbol_font>=0){
+            nvgAddFallbackFontId(this->vg,standard_font,symbol_font);
+            if(progress_bold>=0)nvgAddFallbackFontId(this->vg,progress_bold,symbol_font);
         }
     }
 

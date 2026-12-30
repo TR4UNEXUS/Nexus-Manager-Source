@@ -1,4 +1,5 @@
 #include "nexus/localize.hpp"
+#include "nexus/usb_readiness.hpp"
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nexus/transfer.hpp"
 #include "nexus/paired_activity.hpp"
@@ -542,7 +543,7 @@ Result PrepareSession(sphaira::ui::ProgressBox* p,SessionView view){
         else {
             const auto firmware=nexus::CheckUsbFirmware();
             const auto mutation=R_SUCCEEDED(firmware)?nexus::CheckUsbMutationAllowed():firmware;
-            const auto queried=R_SUCCEEDED(mutation)?c.Query(status):mutation;
+            const auto queried=R_SUCCEEDED(mutation)?nexus::AwaitUsbDestination(c,0,status):mutation;
             pairedUsbProblem=R_FAILED(firmware)?"USB-FIRMWARE\n":R_FAILED(mutation)?"USB-WRITE-LOCK\n":"USB-OFFLINE\n";
             if(R_FAILED(firmware))usbProblem="Compatible Nexus USB firmware could not be detected. Start the console with your Nexus firmware."_nx;
             else if(R_FAILED(mutation))usbProblem="USB library recovery is pending. Finish the recovery in Help & recovery first."_nx;

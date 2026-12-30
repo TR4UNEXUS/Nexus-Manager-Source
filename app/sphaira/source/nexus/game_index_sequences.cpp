@@ -3,12 +3,12 @@
 #include <bit>
 
 // Use exactly the Zstd implementation with which Manager decodes the same NCZ.
-// These pinned v1.5.7 internal tables are isolated from all other translation units.
+// These pinned v1.6.0 internal tables are isolated from all other translation units.
 #undef ZSTD_STATIC_LINKING_ONLY
 extern "C" {
 #include <decompress/zstd_decompress_internal.h>
 }
-static_assert(ZSTD_VERSION_NUMBER==10507,"Review the sequence table bridge when updating Zstd");
+static_assert(ZSTD_VERSION_NUMBER==10600,"Review the sequence table bridge when updating Zstd");
 
 namespace nexus::game_index_trace::detail {
 namespace {

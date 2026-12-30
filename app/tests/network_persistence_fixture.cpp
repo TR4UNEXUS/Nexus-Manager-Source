@@ -1,3 +1,4 @@
+#include "nexus/library_text.hpp"
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <cassert>
 #include <cerrno>

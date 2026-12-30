@@ -1,3 +1,4 @@
+#include "nexus/library_text.hpp"
 #include "nexus/localize.hpp"
 #include "nexus/routing_backup.hpp"
 #include "ui/progress_box.hpp"
@@ -34,8 +35,7 @@ using ProgressRect=nexus::progressui::Rect;
 void DrawProgressLine(NVGcontext* vg,ScrollingText& scroll,ProgressRect row,
                       const std::string& text,float font,bool centered,const NVGcolor& colour){
     if(row.w<=0||row.h<=0||text.empty())return;
-    auto line=text;
-    for(auto& c:line)if(c=='\n'||c=='\r'||c=='\t')c=' ';
+    auto line=nexus::librarytext::Display(text);
     nvgSave(vg);nvgIntersectScissor(vg,row.x,row.y,row.w,row.h);
     nvgFontSize(vg,font);nvgTextAlign(vg,NVG_ALIGN_LEFT|NVG_ALIGN_TOP);
     float bounds[4]{};nvgTextBounds(vg,0,0,line.c_str(),nullptr,bounds);

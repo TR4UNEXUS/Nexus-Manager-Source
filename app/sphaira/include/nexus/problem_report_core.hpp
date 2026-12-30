@@ -52,6 +52,7 @@ inline std::string ManagerLines(std::string_view input){
         const bool keep=event=="install-content-program-id"||event.starts_with("install-package-title-")||
             event=="install-package-format"||event=="install-source-bytes"||event=="install-local-source"||
             event=="install-network-source"||event=="install-ftp-stream"||event=="install-destination"||
+            event.starts_with("install-worker-first-")||event=="install-worker-control"||
             event=="move-begin-M4"||event=="move-route-M4"||event.starts_with("import-failed-");
         if(event=="operation-begin")context.clear();
         const Row row{sequence++,line};
@@ -64,6 +65,39 @@ inline std::string ManagerLines(std::string_view input){
         return std::none_of(context.begin(),context.end(),[&](const Row& pin){return pin.first==row.first;});});
         if(disposable==safe.end())break;safe.erase(disposable);}
     std::string out;for(const auto& [index,s]:safe)if(out.size()+s.size()+1<=48*1024)out+=s+'\n';return out;
+}
+// These are saved counters, never a fresh device query. Avoid mixing two
+// different drives or firmware builds. No free-form SD fields are copied.
+inline std::string LastUsbCounters(std::string_view live,std::string_view saved){
+    const auto field=[](std::string_view text,std::string_view key){
+        std::string_view found;
+        while(!text.empty()){
+            const auto end=text.find('\n');
+            auto line=text.substr(0,end);
+            if(line.ends_with('\r'))line.remove_suffix(1);
+            if(line.starts_with(key)&&line.size()>key.size()&&line[key.size()]=='='){
+                if(found.data())return std::string_view{}; // ambiguous input
+                found=line.substr(key.size()+1);
+            }
+            if(end==text.npos)break;
+            text.remove_prefix(end+1);
+        }
+        return found;
+    };
+    const auto build=field(saved,"build_id"), generation=field(saved,"media_generation");
+    if(!Token(build,96)||!Number(generation))return {};
+    if(!live.empty()&&(build!=field(live,"build_id")||
+        generation!=field(live,"usb_live_snapshot_generation")))return {};
+    std::string out;
+    for(const std::string_view key:{"usb_reader_lun_count","usb_reader_empty_lun_mask",
+        "usb_reader_max_lun_result","usb_reader_insertion_retries","usb_link_query_failures",
+        "usb_link_missing_events","usb_reconnect_requests","usb_disconnect_reason",
+        "usb_link_rechecks","usb_link_recovered","usb_slots_skipped"}){
+        const auto value=field(saved,key);
+        if(Number(value))out+="usb_last_status_"+std::string(key.substr(4))+"="+std::string(value)+"\n";
+    }
+    if(field(saved,"usb_stability_test")=="NX6-T1")out+="usb_last_status_nx6_t1=1\n";
+    return out;
 }
 inline std::string FirmwareLines(std::string_view input){
     std::istringstream stream{std::string(input)};std::string line,out;

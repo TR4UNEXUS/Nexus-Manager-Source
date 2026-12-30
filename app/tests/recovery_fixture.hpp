@@ -1,5 +1,6 @@
 // Test the production adapter with memory-backed Horizon APIs. Crypto primitive
 // is a deterministic stub; target compilation uses libnx's real SHA-256.
+#include "nexus/library_text.hpp"
 #include <algorithm>
 #include <array>
 #include <cassert>

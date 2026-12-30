@@ -12,6 +12,7 @@
 #include <openssl/sha.h>
 #include "nexus/nx_Policy.hpp"
 #include "nexus/index_repair_core.hpp"
+#include "nexus/usb_library_health.hpp"
 using u8=uint8_t;using u32=uint32_t;using u64=uint64_t;using s64=int64_t;using Result=u32;
 #define MAKERESULT(m,d) ((m)|((d)<<9))
 #define R_TRY(x) do{const auto rc_=(x);if(rc_)return rc_;}while(0)

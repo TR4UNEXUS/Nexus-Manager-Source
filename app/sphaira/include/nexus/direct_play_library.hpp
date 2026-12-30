@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "nexus/linked_game_folder.hpp"
+#include "yati/source/read_exact.hpp"
 #include <map>
 
 namespace nexus::direct_play {
@@ -18,6 +19,47 @@ struct Game {
         return result;
     }
 };
+// A server or USB reader can return a successful short read even for a
+// fingerprint sample. Consume the entire range before hashing any of it.
+template<class Fetch>
+std::uint32_t ReadSample(Fetch fetch,std::uint64_t offset,void* data,std::size_t count,std::uint32_t error){
+    if(offset>INT64_MAX || count>INT64_MAX-offset)return error;
+    struct Reader {
+        Fetch& get;
+        std::uint32_t Read(void* dst,std::int64_t at,std::int64_t size,std::uint64_t* got){
+            return get(at,dst,size,*got);
+        }
+    } reader{fetch};
+    return sphaira::yati::source::ReadExact(reader,data,offset,count,error);
+}
+// Folder scans are read-only. Use the writer only from a confirmed selection.
+// Re-stat every source, then pass the real, published sibling to the linker.
+inline bool NeedsConversion(std::string_view path){
+    const auto kind=package::Classify(path);
+    return kind==package::Kind::Nsz||kind==package::Kind::Xcz;
+}
+template<class Check,class Stat,class Convert>
+std::uint32_t PrepareRemote(std::vector<files::Entry>& parts,bool confirmed,Check check,Stat stat,
+                            Convert convert,std::uint32_t invalid,std::uint32_t conflict){
+    auto resolved=parts;
+    for(auto& part:resolved){
+        if(!NeedsConversion(part.path))continue;
+        if(!confirmed||part.directory||!part.size||!files::Canonical(part.path))return invalid;
+        if(auto rc=check())return rc;
+        files::Entry now{};bool exists=false;
+        if(auto rc=stat(part.path,now,exists))return rc;
+        if(!exists||now.directory||now.path!=part.path||now.size!=part.size)return invalid;
+        const auto dest=linked_folder::LinkPath(part.path);
+        if(auto rc=stat(dest,now,exists))return rc;
+        if(exists)return conflict;
+        if(auto rc=convert(part))return rc;
+        if(auto rc=check())return rc;
+        if(auto rc=stat(dest,now,exists))return rc;
+        if(!exists||now.directory||now.path!=dest||!now.size)return invalid;
+        part=std::move(now);
+    }
+    parts.swap(resolved);return 0;
+}
 struct Library {
     std::map<std::uint64_t,Game> games;
     std::vector<std::string> skipped;

@@ -78,7 +78,10 @@ Result PrepareNetworkPart(CopyIO& io,nexus::Client& usb,u64 generation,Service& 
     auto add=[&](const void* data,size_t n){sha256ContextUpdate(&ctx,data,n);};
     Result rc=0;
     const bool sampled=netplay::Fingerprint(route.size,[&](auto off,auto data,auto n){
-        u64 got{};rc=io.Read(false,item.path,off,data,n,got);return R_SUCCEEDED(rc)&&got==n;
+        rc=nexus::direct_play::ReadSample([&](u64 at,void* dst,u64 count,u64& got){
+            return io.Read(false,item.path,at,dst,count,got);
+        },off,data,n,IoError);
+        return R_SUCCEEDED(rc);
     },add);
     io.EndRead();
     R_TRY(rc);R_UNLESS(sampled,IoError);
@@ -113,7 +116,10 @@ Result PrepareNetworkPart(CopyIO& io,nexus::Client& usb,u64 generation,Service& 
     nexus::Info info{};R_TRY(usb.Stat(generation,alias,info));R_UNLESS(info.size==route.size,nexus::Invalid);
     sha256ContextCreate(&ctx);
     const bool readable=netplay::Fingerprint(route.size,[&](auto off,auto data,auto n){
-        u64 got{};rc=usb.Read(generation,alias,off,data,n,got);return R_SUCCEEDED(rc)&&got==n;
+        rc=nexus::direct_play::ReadSample([&](u64 at,void* dst,u64 count,u64& got){
+            return usb.Read(generation,alias,at,dst,count,got);
+        },off,data,n,IoError);
+        return R_SUCCEEDED(rc);
     },add);
     nexus::Log("network-link-reader-check",rc,route.nfs);
     R_TRY(rc);R_UNLESS(readable,IoError);

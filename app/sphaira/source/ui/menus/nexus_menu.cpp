@@ -1,3 +1,4 @@
+#include "nexus/library_text.hpp"
 #include "nexus/repair_assistant.hpp"
 #include "nexus/package.hpp"
 #include "nexus/problem_reports.hpp"
@@ -126,7 +127,7 @@ static std::string FitLineText(std::string_view text,float width,Measure measure
 static void BoundedLine(NVGcontext* vg,const Vec4& r,float size,const NVGcolor& colour,const std::string& text,bool right=false){
     if(r.w<=0||r.h<=0)return;
     nvgSave(vg);nvgFontSize(vg,size);nvgTextAlign(vg,NVG_ALIGN_LEFT|NVG_ALIGN_MIDDLE);
-    const auto fitted=FitLineText(text,r.w,[&](std::string_view value){return nvgTextBounds(vg,0,0,value.data(),value.data()+value.size(),nullptr);});
+    const auto fitted=FitLineText(nexus::librarytext::Display(text),r.w,[&](std::string_view value){return nvgTextBounds(vg,0,0,value.data(),value.data()+value.size(),nullptr);});
     nvgIntersectScissor(vg,r.x,r.y,r.w,r.h);
     Text(vg,right?r.x+r.w:r.x,r.y+r.h/2,size,(right?NVG_ALIGN_RIGHT:NVG_ALIGN_LEFT)|NVG_ALIGN_MIDDLE,colour,fitted.c_str());
     nvgRestore(vg);
@@ -890,7 +891,7 @@ static bool ShowManagerChanges(bool automatic){
         if(std::string_view(seen)==nexus::updates::Version)return false;
     }
     const auto text=std::string("What’s new in Nexus Manager "_nx)+nexus::updates::Version+"\n\n"+
-        "USB reads and imports can recover from short interruptions. Direct Play checks existing links before reusing them. Installs wait longer when HOME is busy. Reports show startup modules, clearer errors and upload status."_nx;
+        "Manager gives USB drives a moment to finish connecting. Cancelling an install or losing a drive is less likely to leave the queue stuck. Problem reports now show where the transfer stopped and include more card reader details."_nx;
     PushIdleNotice(text,"Close"_nx,[](auto){ini_puts("updates","seen",nexus::updates::Version,settings);});
     return true;
 }
@@ -1406,7 +1407,7 @@ void Menu::Update(Controller* c,TouchInfo* touch){
                 if(title_requested.insert(game.id).second)title::PushAsync(game.id);
                 const auto* result=title::GetAsync(game.id);
                 if(!result || result->status!=title::NacpLoadStatus::Loaded)continue;
-                const std::string_view name(result->lang.name,strnlen(result->lang.name,sizeof(result->lang.name)));
+                const auto name=nexus::librarytext::Display({result->lang.name,strnlen(result->lang.name,sizeof(result->lang.name))});
                 if(!name.empty()&&game.name!=name){game.name=name;renamed=true;}
                 game.display_version=result->display_version;
                 data=&result->icon;
