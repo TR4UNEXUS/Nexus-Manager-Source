@@ -14,6 +14,7 @@
 #include <vector>
 #include "nexus/lifecycle.hpp"
 #include "nexus/release.hpp"
+#include "nexus/library_text.hpp"
 using Result=std::uint32_t;using s64=std::int64_t;using u32=std::uint32_t;
 using u64=std::uint64_t;using u8=std::uint8_t;
 constexpr Result Fault=123,Cancelled=456;

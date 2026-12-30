@@ -10,8 +10,14 @@ inline constexpr char Version[]=APP_VERSION;
 // Standalone host tools and fixtures compile without the Switch build flags.
 inline constexpr char Version[]="0.2.43";
 #endif
+// Each build trusts just one repository, including its exact download URLs.
+#ifdef NEXUS_LEGACY_SWITCH_FEED
 inline constexpr char Repository[]="https://github.com/TechRepairs4U/Nexus-Manager";
 inline constexpr char ReleaseApi[]="https://api.github.com/repos/TechRepairs4U/Nexus-Manager/releases?per_page=20";
+#else
+inline constexpr char Repository[]="https://github.com/TR4UNEXUS/Nexus-Manager";
+inline constexpr char ReleaseApi[]="https://api.github.com/repos/TR4UNEXUS/Nexus-Manager/releases?per_page=20";
+#endif
 enum class Artifact {Nro,Nsp};
 inline constexpr const char* AssetName(Artifact kind){return kind==Artifact::Nsp?"NexusManager.nsp":"NexusManager.nro";}
 struct Release {std::string version,tag,url,sha256;std::uint64_t size{};bool preview{};Artifact kind{Artifact::Nro};};

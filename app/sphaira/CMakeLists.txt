@@ -215,6 +215,11 @@ if(NEXUS_PRIVATE_KEY_INCLUDE_DIR)
     target_compile_definitions(sphaira PRIVATE NEXUS_PRIVATE_CONTENT_KEYS=1)
 endif()
 
+# Older builds must still pick up the migration release on the original feed.
+if (sphaira_NACP_VERSION VERSION_LESS_EQUAL "0.2.98")
+    target_compile_definitions(sphaira PRIVATE NEXUS_LEGACY_SWITCH_FEED=1)
+endif()
+
 target_compile_definitions(sphaira PRIVATE
     -DNEXUS_BUNDLED_PROBE=$<BOOL:${NEXUS_BUNDLED_PROBE}>
     -DAPP_VERSION="${sphaira_NACP_VERSION}"
